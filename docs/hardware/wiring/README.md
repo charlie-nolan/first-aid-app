@@ -21,3 +21,8 @@ Notes
   the battery on and USB off before adding one. The firmware expects 2:1 (LIB_BAT_DIVIDER_X100 = 200).
 
 Regenerate: `cd src && python3 pins2.py && python3 battery.py && python3 parts.py && python3 power.py && python3 bb.py && node shot.js *.svg` (needs Playwright).
+
+## Solder-level zooms (run 2026-11-29, plus-solder-zoom)
+battery pads + divider, mic #3492, crank SS14 bridge + 470 µF + zener, Pololu + supercaps + output SS14,
+3 W beads with MOSFET legs, D19 front light (straight off D19 for up to 4 LEDs, through an AO3400 from 3V3 for 5 to 10).
+Source: `src/zoom.py`.
