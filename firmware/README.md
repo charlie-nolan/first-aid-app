@@ -182,8 +182,9 @@ that make sense right now.
 
 ## Known gaps
 
-- Not yet compiled against ESP-IDF in the build environment: the first build on
-  your PC is the first real compile. Send the error text if it fails.
+- The plain-S3 bench build compiles and runs (first compile and flash 2026-11-07;
+  see the main README's status table). The Plus build can't be checked on its own
+  board until the Plus arrives.
 - Voice runs MultiNet without Espressif's audio front end (noise suppression);
   add it if recognition is poor outdoors.
 - Wide "pan" pictures show the centre 250 px; panning is not wired to buttons yet.
