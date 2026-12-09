@@ -7,6 +7,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef ESP_PLATFORM            /* big scratch arrays: in PSRAM on the chip (internal RAM is short), plain statics on the PC */
+#include "esp_attr.h"
+#define FP_BIG EXT_RAM_BSS_ATTR
+#else
+#define FP_BIG
+#endif
 
 /* ------------------------------------------------------------------ pack */
 
@@ -16,7 +22,7 @@ static inline uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] <
 
 bool fp_open(fp_pack_t *pk, const void *blob, size_t len) {
     const uint8_t *b = blob;
-    if (len < 24 || memcmp(b, "FPK1", 4) || rd16(b + 4) != 6 || rd32(b + 20) != len) return false;
+    if (len < 24 || memcmp(b, "FPK1", 4) || rd16(b + 4) != 7 || rd32(b + 20) != len) return false;
     pk->b = b; pk->len = len; pk->ntrees = rd16(b + 6); pk->nstr = rd32(b + 8);
     if (rd32(b + 12) + 4 * pk->nstr > len || rd32(b + 16) + 4u * pk->ntrees > len) return false;
     return true;
@@ -1094,10 +1100,8 @@ int fp_keep_trees(fp_sess_t *s, const char *const *hyps, int nh, int k) {
     for (int t = 0; t < s->ntrees; t++) {
         fp_filled_t f, tie;                          /* fill_nbest's blanks + every slot whose words were */
         fill_nbest(s, t, hyps, nh, &f);              /* heard, ties too ("leg" vs "shin"): tree evidence */
-        if (nh > 0) {
-            fp_toks_t raw;
-            fp_tokenize(hyps[0], &raw);
-            fill_toks_d(s, t, &raw, &tie, true);
+        if (nh > 0) {                                /* hyps[0]'s tokens: h0w (tokenized once, above) */
+            fill_toks_d(s, t, &h0w, &tie, true);
             for (int i = 0; i < tie.n; i++) if (!fhas(&f, tie.slot[i])) fset(&f, tie.slot[i], tie.val[i]);
         }
         bool named = heard[t];
@@ -1105,12 +1109,12 @@ int fp_keep_trees(fp_sess_t *s, const char *const *hyps, int nh, int k) {
         const uint8_t *m = s->trees[t].menu, *tp = m + 2 + 2 * rd16(m), *fl = tp + 2 + 2 * rd16(tp), *lc = fl + 2;
         bool home = rd16(fl) & 1;                    /* the shared life blanks (awake, breathing) score */
         if (home) {                                  /* CPR ranks only on a life value; its own cause alone */
-            bool lifev = false;                      /* (hypothermia, drowning) says nothing */
+            bool lifeval = false;                    /* (hypothermia, drowning) says nothing */
             for (int i = 0; i < f.n; i++) {
                 const char *sn = S(f.slot[i]);
-                if ((!strcmp(sn, "conscious") || !strcmp(sn, "breathing")) && !strcmp(S(f.val[i]), "no")) lifev = true;
+                if ((!strcmp(sn, "conscious") || !strcmp(sn, "breathing")) && !strcmp(S(f.val[i]), "no")) lifeval = true;
             }
-            if (!lifev) f.n = 0;
+            if (!lifeval) f.n = 0;
         }
         int score = 0;
         for (int i = 0; i < f.n; i++) {               /* only in their home tree, CPR ("he's not breathing") */
@@ -1280,7 +1284,7 @@ static bool has_location(const fp_sess_t *s, int t) {
 }
 
 int fp_split_tabs(fp_sess_t *s, fp_tab_t *tabs, int max) {
-    static fp_cand_t pool[3 * FP_MAX_CANDS];        /* originals 0..n-1, then copies */
+    static FP_BIG fp_cand_t pool[3 * FP_MAX_CANDS];        /* originals 0..n-1, then copies */
     int n = s->ncands, np = n;
     for (int i = 0; i < n; i++) pool[i] = s->cands[i];
     char tree_of[FP_MAX_CANDS][200]; int ntr = 0, mem[FP_MAX_CANDS][FP_MAX_CANDS], nmem[FP_MAX_CANDS] = {0};
@@ -1427,7 +1431,7 @@ fp_result_t fp_first_sentence(fp_sess_t *s, const char *const *hyps, int nh, boo
         advance(s, c, -1);
     }
     if (multi) {                                      /* several problems (TALK + WIN_R): every life tab */
-        static fp_tab_t tabs[5];                      /* stands on its card; split_tabs sorts them, bleeding first */
+        static FP_BIG fp_tab_t tabs[5];                      /* stands on its card; split_tabs sorts them, bleeding first */
         if (fp_split_tabs(s, tabs, 5) > 1) {
             for (int i = 0; i < s->ncands; i++) {
                 fp_cand_t *c = &s->cands[i];
@@ -1655,7 +1659,7 @@ int fp_open_fields(fp_sess_t *s, fp_field_t *out, int max) {
         out[n++] = (fp_field_t){FP_TOPIC, FP_NONE, 0, 0, (1u << s->ncands) - 1, FP_NONE, FP_NONE};
     }
     fp_field_t rows[FP_MAX_FIELDS * 2]; int nr = 0;
-    static struct { int card; fp_str asking; fp_filled_t f; fp_str ws, wv; } q[128];
+    static FP_BIG struct { int card; fp_str asking; fp_filled_t f; fp_str ws, wv; } q[128];
     for (int ci = 0; ci < s->ncands; ci++) {
         fp_cand_t *c = &s->cands[ci];
         fp_str seen[8]; int nseen = 0, nout = 0, head = 0, tail = 0;
@@ -1895,4 +1899,56 @@ const void *fp_cart_chunk(const void *rom, size_t len, const char tag[4], size_t
         return b + off;
     }
     return NULL;
+}
+
+/* ---- vr.form.filled_blanks / unfill (0608f1f): the chips row, and clearing one ---- */
+static const uint8_t *qorder(const fp_sess_t *s, int t) {   /* MENU tail: u16 q, q x u16 node indices */
+    const uint8_t *m = s->trees[t].menu, *tp = m + 2 + 2 * rd16(m), *fl = tp + 2 + 2 * rd16(tp), *lc = fl + 2;
+    return lc + 2 + 2 * rd16(lc);
+}
+int fp_filled_blanks(const fp_sess_t *s, fp_chip_t *out, int max) {
+    int n = 0;
+    fp_str seen[64]; int ns = 0;
+    for (int i = 0; i < s->ncands; i++) {
+        const fp_cand_t *c = &s->cands[i];
+        const uint8_t *qo = qorder(s, c->tree);
+        for (int k = 0; k < c->filled.n; k++) {
+            fp_str key = c->filled.slot[k], v = c->filled.val[k];
+            bool dup = false;
+            for (int j = 0; j < ns; j++) if (seen[j] == key) dup = true;
+            if (dup || v == FP_NONE || !*S(v)) continue;
+            if (ns < 64) seen[ns++] = key;
+            fp_str q = key, label = FP_NONE; bool first = true;
+            for (int j = 0; j < rd16(qo); j++) {             /* the question cards asking this slot, in order */
+                int nd = rd16(qo + 2 + 2 * j);
+                const uint8_t *nn = node(s, c->tree, nd);
+                if (N_QSLOT(nn) != key) continue;
+                if (first) { q = N_LABEL(nn) != FP_NONE ? N_LABEL(nn) : key; first = false; }
+                if (label == FP_NONE) {
+                    fp_tile_t ts[MAXT]; int nt = fp_tiles(s, c->tree, nd, ts, MAXT);
+                    for (int x = 0; x < nt && label == FP_NONE; x++) if (ts[x].value == v) label = ts[x].label;
+                }
+            }
+            if (n < max) out[n] = (fp_chip_t){key, q, label != FP_NONE && *S(label) ? label : v};   /* str(label or v) */
+            n++;
+        }
+    }
+    return n < max ? n : max;
+}
+fp_result_t fp_unfill(fp_sess_t *s, const char *key) {
+    int ks = fp_find_str(&s->pk, key);
+    for (int i = 0; i < s->ncands && ks >= 0; i++) {
+        fp_cand_t *c = &s->cands[i];
+        int at = -1;
+        for (int k = 0; k < c->filled.n; k++) if (c->filled.slot[k] == (fp_str)ks) at = k;
+        if (at < 0) continue;
+        memmove(&c->filled.slot[at], &c->filled.slot[at + 1], sizeof(fp_str) * (size_t)(c->filled.n - at - 1));
+        memmove(&c->filled.val[at], &c->filled.val[at + 1], sizeof(fp_str) * (size_t)(c->filled.n - at - 1));
+        c->filled.n--;
+        advance(s, c, s->trees[c->tree].root);                /* walk again from the root */
+    }
+    int done = -1;
+    for (int i = 0; i < s->ncands; i++) if (s->cands[i].asking == FP_NONE) { done = i; break; }
+    if (s->ncands == 1 && done >= 0) return res(FP_OPEN, s->cands[0].tree, s->cands[0].card);
+    return res(FP_FORM, 0, 0);
 }
