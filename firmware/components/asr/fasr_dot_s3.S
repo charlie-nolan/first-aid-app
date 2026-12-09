@@ -47,3 +47,38 @@ fq_dot16u:
     rur.accx_0 a2
     retw.n
     .size   fq_dot16u, . - fq_dot16u
+
+// void fq_dot16_rows(const int8_t *x, int xstride, const int8_t *w, int n16, int T, int32_t *out)
+//   out[t] = dot(x + t * xstride, w) for t < T: one weight row against every frame in one call (the N64 "microcode"
+//   idea: one small routine per job instead of a call per dot product). x, w 16-byte aligned; xstride a multiple of 16.
+    .align  4
+    .global fq_dot16_rows
+    .type   fq_dot16_rows, @function
+fq_dot16_rows:
+    entry   a1, 32
+    beqz    a6, .Lr_done
+    addi    a10, a5, -1             // inner blocks after the first
+.Lr_t:
+    mov     a8, a2                  // this frame
+    mov     a9, a4                  // the weight row
+    ee.zero.accx
+    ee.vld.128.ip   q0, a8, 16
+    ee.vld.128.ip   q1, a9, 16
+    beqz    a10, .Lr_last
+    loopgtz a10, .Lr_end
+    ee.vmulas.s8.accx.ld.ip  q0, a8, 16, q0, q1
+    ee.vld.128.ip   q1, a9, 16
+.Lr_end:
+.Lr_last:
+    ee.vmulas.s8.accx  q0, q1
+    nop
+    nop
+    rur.accx_0 a11
+    s32i    a11, a7, 0
+    addi    a7, a7, 4
+    add     a2, a2, a3
+    addi    a6, a6, -1
+    bnez    a6, .Lr_t
+.Lr_done:
+    retw.n
+    .size   fq_dot16_rows, . - fq_dot16_rows
