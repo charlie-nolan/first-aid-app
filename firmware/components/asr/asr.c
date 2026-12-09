@@ -159,11 +159,13 @@ void asr_last_timing(uint32_t *fe_us, uint32_t *model_us, uint32_t *search_us) {
 }
 
 /* ---- streaming: the front end, the model and the beam search run while TALK is held ---- */
-static fq_tail_t TL; static bool tl_ok; static int8_t *hbuf; static int h_stride;
+static fq_tail_t TL[ASR_MAX_TAILS]; static bool tl_ok[ASR_MAX_TAILS]; static int tl_a = -1;   /* tl_a: their shared layer_a */
+static int8_t *hbuf; static int h_stride;
+static bool any_tail(void) { for (int i = 0; i < ASR_MAX_TAILS; i++) if (tl_ok[i]) return true; return false; }
 asr_err_t asr_stream_begin(void) {
     if (!ready || !st_mem) return ASR_NOT_BUILT;
     fq_stream_init(&ST, &M, st_mem, st_T);
-    if (tl_ok) fq_stream_keep_h(&ST, TL.layer_a - 1, hbuf, h_stride);   /* Stage 3: keep H for the tail */
+    if (any_tail()) fq_stream_keep_h(&ST, tl_a - 1, hbuf, h_stride);    /* Stage 3: keep H for the tails */
     fd_begin(&X, ws_dec);
     st_fe = st_lp = 0; st_on = true;
     return ASR_OK;
@@ -208,34 +210,46 @@ asr_err_t asr_stream_end(const int16_t *pcm, size_t samples, asr_hyp_t *out) {
     return ASR_OK;
 }
 
-/* ---- Stage 3: a group's expert tail on the trunk's saved output H ----
- * asr_tail_open loads one tail (EXPT v1); every stream from then on keeps H (the output of base layer
- * layer_a - 1); after asr_stream_end, asr_tail_redecode runs only the tail on that H and decodes again. */
-asr_err_t asr_tail_open(const void *expt, size_t len) {
-    tl_ok = false;
+/* ---- Stage 3: expert tails on the trunk's saved output H ----
+ * Up to ASR_MAX_TAILS tails can be open at once (one per slot). A tail's weights stay in the memory-mapped
+ * cart (read in place, like the base model), so an extra tail costs a few hundred bytes of RAM, not its size.
+ * All open tails start at the same layer_a, so one saved H serves them all. Every stream keeps H (the output
+ * of base layer layer_a - 1); after asr_stream_end, asr_tail_redecode(slot) runs only that tail on H and
+ * decodes again. Tails share one model workspace, so they run one after another, not side by side. */
+asr_err_t asr_tail_open(int slot, const void *expt, size_t len) {
+    if (slot < 0 || slot >= ASR_MAX_TAILS) return ASR_NO_MODEL;
+    tl_ok[slot] = false;
+    if (!any_tail()) tl_a = -1;
     if (!ready) return ASR_NOT_BUILT;
-    if (!expt || !fq_tail_open(&TL, expt, len, trunk_a >= 0 ? trunk_id : NULL)) return ASR_NO_MODEL;   /* no TRNK: unchecked */
-    if (trunk_a >= 0 && TL.layer_a != trunk_a) return ASR_NO_MODEL;
-    if (TL.layer_b != M.nl || TL.layer_a < 1) return ASR_NO_MODEL;
-    int C = TL.m.layers[0] | TL.m.layers[1] << 8;                               /* the tail's input channels */
+    fq_tail_t *t = &TL[slot];
+    if (!expt || !fq_tail_open(t, expt, len, trunk_a >= 0 ? trunk_id : NULL)) return ASR_NO_MODEL;   /* no TRNK: unchecked */
+    if (trunk_a >= 0 && t->layer_a != trunk_a) return ASR_NO_MODEL;
+    if (tl_a >= 0 && t->layer_a != tl_a) return ASR_NO_MODEL;                  /* must share the open tails' H */
+    if (t->layer_b != M.nl || t->layer_a < 1) return ASR_NO_MODEL;
+    int C = t->m.layers[0] | t->m.layers[1] << 8;                              /* the tail's input channels */
     if (!hbuf) { h_stride = fq_out_len(&M, st_T); hbuf = big((size_t)M.cmax * h_stride); }
     if (!hbuf || C > M.cmax) return ASR_NO_MEMORY;
-    tl_ok = true;
+    tl_a = t->layer_a; tl_ok[slot] = true;
     return ASR_OK;
 }
-void asr_tail_close(void) { tl_ok = false; }
-asr_err_t asr_tail_redecode(asr_hyp_t *out) {
+void asr_tail_close(int slot) {
+    for (int i = 0; i < ASR_MAX_TAILS; i++) if (slot < 0 || slot == i) tl_ok[i] = false;
+    if (!any_tail()) tl_a = -1;
+}
+int asr_tail_count(void) { int n = 0; for (int i = 0; i < ASR_MAX_TAILS; i++) n += tl_ok[i]; return n; }
+asr_err_t asr_tail_redecode(int slot, asr_hyp_t *out) {
     memset(out, 0, sizeof *out); out->reject = 100;
-    if (!tl_ok || st_lp <= 0) return ASR_NOT_BUILT;
-    int C = TL.m.layers[0] | TL.m.layers[1] << 8, To = st_lp;
+    if (slot < 0 || slot >= ASR_MAX_TAILS || !tl_ok[slot] || st_lp <= 0) return ASR_NOT_BUILT;
+    const fq_tail_t *t = &TL[slot];
+    int C = t->m.layers[0] | t->m.layers[1] << 8, To = st_lp;
     int8_t *hc = big((size_t)C * To);                                           /* H, rows packed to To */
     if (!hc) return ASR_NO_MEMORY;
     for (int c = 0; c < C; c++) memcpy(hc + (size_t)c * To, hbuf + (size_t)c * h_stride, To);
     int64_t a = now_us();
-    int got = fq_forward_h(&TL.m, hc, C, To, ws_model, logits);
+    int got = fq_forward_h(&t->m, hc, C, To, ws_model, logits);
     free(hc);
     if (got != To) return ASR_NO_MODEL;
-    fq_logp(&TL.m, logits, To, logp);
+    fq_logp(&t->m, logits, To, logp);
     int64_t b = now_us();
     static fd_result_t r;
     fd_decode(&X, logp, To, have_cal ? &CAL : NULL, ws_dec, &r);

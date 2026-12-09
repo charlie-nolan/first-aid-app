@@ -150,6 +150,40 @@ board.
 - On the Plus, reclaim the 6 MB ESP-SR `model` partition in `partitions-16mb.csv` (~14 MB cartridge).
   This changes the partition table and needs one full reflash.
 
+### Adaptive expert count (planned, Charlie 12-09)
+
+Load fewer experts when the gate is sure and more when it isn't.
+
+- **Gate sure** (low entropy over the gate's tree scores, or a big top-1 margin): run **1** tail.
+- **Gate unsure:** run **2** tails (up to **3** on the Plus) on the same saved `H`. Each decodes on its own,
+  and the best-scoring n-best wins (the life watchdog still sees every pass). The gate picks the wrong tree
+  about 1 time in 3 (60/91 in the Stage 2 benchmark), and those unsure cases are where a second expert
+  catches the miss.
+- **The threshold is tuned once the tails are trained**, on the `train` split, the same way as the reject.
+- The idea comes from the papers on routing by router confidence (a different number of experts per input,
+  set by the gate's entropy). Their training trick of switching randomly between 2 and 4 experts isn't
+  needed here, because our tails don't blend into one output.
+- **Early exit on the trunk** (LayerSkip-style: stop early when Pass 1 is already confident) fits the same
+  shared trunk. Noted for later.
+
+**What it costs.** A tail is read in place from the memory-mapped cart, like the base model, so an open
+tail costs a few hundred bytes of RAM, not its size. The saved `H` (in PSRAM) and the model workspace are
+shared, so 2–3 open tails fit at once on both boards. They share one workspace and one vector unit, so they
+**run one after another**: each extra tail adds its own tail time after release, which will be measured on
+the board. The real limit is flash:
+
+| | Library free with today's cart | Tails sliced from today's model | Trained tails (target) |
+|---|---|---|---|
+| Plain 8 MB (m) | ~320 KB | ~1.1 MB each: none fit without repartitioning | 25–40 KB: 8–12 |
+| Plus 16 MB (l) | ~9 MB | ~1.8 MB each: 4 fit | 25–40 KB: hundreds |
+
+On the plain board, repartitioning (1 MB app, ~6.9 MB library) adds ~1 MB: room for one sliced tail, or a
+target-size tail for every tree.
+
+**Engine:** done. `asr_tail_open(slot, …)` holds up to `ASR_MAX_TAILS` (3) tails with the same split layer,
+`asr_tail_redecode(slot, …)` runs one, and `asr_tail_count` / `asr_tail_close(-1)` manage the slots.
+**Still to do:** the gate-confidence rule in `voice_diy`, once the trained tails and their goldens arrive.
+
 ## What I need from you
 
 1. Sign off the Stage 1 layout (plain + Plus) and the "clear a blank by selecting its chip" control.

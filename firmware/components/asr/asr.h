@@ -39,9 +39,14 @@ void asr_stream_feed(const int16_t *pcm, size_t samples);
 size_t asr_stream_bytes(void);                 /* bytes of the streaming buffers (0 = no streaming) */
 void asr_stream_abort(void);                   /* drop the stream (a tap, not speech) */
 asr_err_t asr_stream_end(const int16_t *pcm, size_t samples, asr_hyp_t *out);
-/* Stage 3 (expert tails): load one EXPT v1 tail; streams then keep the trunk's output H, and after
- * asr_stream_end, asr_tail_redecode re-runs only the tail on it and decodes again (no second audio pass). */
-asr_err_t asr_tail_open(const void *expt, size_t len);
-void asr_tail_close(void);
-asr_err_t asr_tail_redecode(asr_hyp_t *out);
+/* Stage 3 (expert tails): open up to ASR_MAX_TAILS EXPT v1 tails (one per slot, all with the same split
+ * layer); streams then keep the trunk's output H, and after asr_stream_end, asr_tail_redecode(slot) re-runs
+ * only that tail on it and decodes again (no second audio pass). Tails are read in place from the cart, and
+ * run one after another. How many to open (1 when the gate is sure, 2-3 when it isn't) is the caller's call:
+ * docs/EXPERT_BANKS_SPEC.md, "Adaptive expert count". */
+#define ASR_MAX_TAILS 3
+asr_err_t asr_tail_open(int slot, const void *expt, size_t len);
+void asr_tail_close(int slot);                 /* slot -1 closes all */
+int asr_tail_count(void);
+asr_err_t asr_tail_redecode(int slot, asr_hyp_t *out);
 void asr_last_timing(uint32_t *fe_us, uint32_t *model_us, uint32_t *search_us);
