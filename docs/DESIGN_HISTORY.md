@@ -78,6 +78,12 @@ These are the decisions and catches that were clearly mine.
 | 2026-11-08 | UI | Home became two tiles, Injury and Survival; the book list moved into the menu | I wanted to see and use the real firmware, not a library browser |
 | 2026-11-10 | Pipeline | Desktop GPU kit: local model drafts tree structure from the manuals; Plus firmware builds | Heavy work runs on my own PC; drafts still go through every check |
 | 2026-11-10 | Release | README rewritten for going public, GPL-3.0 licence added | Preparing the repo to be open source |
+| 2026-11-17 to 11-20 | Firmware | The fill-in-the-blanks form engine and keyword search ported to C, checked byte for byte against the Python on every test case; our own int8 speech engine in C | Everything runs on the board, no PC and no generative model |
+| 2026-11-20 to 11-21 | Speed | Speech on the S3 vector unit, a float front end with its own log, and streaming while TALK is held: 4.6 s down to about 0.5 s per second of audio, words ready ~0.1 s after letting go | The first on-chip run was far too slow to use |
+| 2026-11-21 | Beta | One beta firmware with the main UI plus board voice (questions, keyword search, full cards) and a Training mode that records clips through the PC | I wanted one firmware for everything and an easy way to record training clips |
+| 2026-11-24 | Safety + memory | All 5 speech guesses now reach the form (a life word in guess 2-5 counts); ~180 KB of fast memory freed; outside review fixed | Found by an outside code review; the speech task had silently failed to start |
+| 2026-11-26 | Expert banks | Filled-blank chips with clear-a-blank; word-level expert banks benchmarked and rejected (they only help when the topic guess is right, which was 2 times in 3); trunk + expert-tail engine ready; Plus layout without the ESP-SR partition (~14.9 MB library) | My ROM-bank / MoE plan, measured before building |
+| 2026-12-09 | Speed | N64-style tricks: weight copies double-buffered into fast memory while the current layer computes, and one fused vector routine per weight row | Borrowed from how the N64 kept its small fast memory fed; timing on the board pending |
 
 ## Idea-by-idea breakdown
 
