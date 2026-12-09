@@ -23,12 +23,16 @@ static const int8_t *pw_w;                  /* the current pointwise layer's wei
 #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32S3
 int32_t fq_dot16(const int8_t *a, const int8_t *b, int n16);
 int32_t fq_dot16u(const int8_t *a, const int8_t *b, int n16);   /* b any alignment */
+void fq_dot16_rows(const int8_t *x, int xstride, const int8_t *w, int n16, int T, int32_t *out);
 #else
 #define fq_dot16u fq_dot16
 static int32_t fq_dot16(const int8_t *a, const int8_t *b, int n16) {
     int32_t s = 0;
     for (int i = 0; i < 16 * n16; i++) s += (int32_t)a[i] * b[i];
     return s;
+}
+static void fq_dot16_rows(const int8_t *x, int xstride, const int8_t *w, int n16, int T, int32_t *out) {
+    for (int t = 0; t < T; t++) out[t] = fq_dot16(x + (size_t)t * xstride, w, n16);
 }
 #endif
 
@@ -107,6 +111,7 @@ static inline void fq_out(const uint8_t *l, int fl, int lo, int sh, int32_t acc,
 
 /* pointwise (k 1, stride 1, no padding, cin a multiple of 16): x goes time-major into xt, then each
  * output is one vector dot product of a weight row with a frame. ~95 % of the model's work. */
+static int32_t pw_rowacc[FQ_TMAX];              /* internal RAM: the dot products of one weight row (8 KB) */
 static int conv_pw(const fq_model_t *m, const uint8_t *l, const int8_t *x, int T, int8_t *y, const int8_t *blk,
                    int32_t *head, int8_t *xt) {
     int cin = L_CIN(l), cout = L_COUT(l), fl = L_FLAGS(l), n16 = cin / 16;
@@ -125,17 +130,24 @@ static int conv_pw(const fq_model_t *m, const uint8_t *l, const int8_t *x, int T
         int32_t bias = (int32_t)r32(bb + 4 * o);
         int sh = L_EIN(l) + ew[o] - L_EOUT(l);
         const int8_t *xp = xt;
+        int32_t *dots = pw_rowacc;                       /* one weight row x every frame, one kernel call */
+        if (T > (int)(sizeof pw_rowacc / sizeof pw_rowacc[0])) return -1;
+#if defined(ESP_PLATFORM) && !CONFIG_ASR_FUSED_ROWS
+        for (int t = 0; t < T; t++) dots[t] = fq_dot16(xp + (size_t)t * cin, wo, n16);   /* one call per dot (A/B) */
+#else
+        fq_dot16_rows(xp, cin, wo, n16, T, dots);
+#endif
         if (fl & 4) {
             int32_t *hp = head + (size_t)o * T;
-            for (int t = 0; t < T; t++, xp += cin) hp[t] = bias + fq_dot16(xp, wo, n16);
+            for (int t = 0; t < T; t++) hp[t] = bias + dots[t];
             continue;
         }
         int8_t *yp = y + (size_t)o * T;
         const int8_t *bp = blk + (size_t)o * T;
         bool fast = sh > 0 && sh < 31;
         int32_t half = fast ? 1 << (sh - 1) : 0;
-        for (int t = 0; t < T; t++, xp += cin) {
-            int32_t acc = bias + fq_dot16(xp, wo, n16);
+        for (int t = 0; t < T; t++) {
+            int32_t acc = bias + dots[t];
             int64_t v = fast && acc < (1 << 29) && acc > -(1 << 29) ? (int64_t)((acc + half) >> sh) : rshift_round(acc, sh);
             if (fl & 2) v += rshift_round(bp[t], sr);
             if (v < lo) v = lo;
@@ -365,7 +377,7 @@ void fq_stream_init(fq_stream_t *st, const fq_model_t *m, void *mem, int Tmax) {
  * whose inputs are all here and writes its log-probs to logp (frame-major, row t). Returns model frames done. */
 int fq_stream_feed(fq_stream_t *st, const float *feats, int nfeat, bool final, float *logp) {
     const fq_model_t *m = st->m;
-    pw_w = NULL;                                  /* weights read in place (no prefetch here) */
+    pw_w = NULL;
     if (nfeat > st->Tmax) nfeat = st->Tmax;
     if (nfeat > st->nin) { quant_in(m, feats, st->nin, nfeat, st->xin, st->Tmax); st->nin = nfeat; }
     const uint8_t *l0 = LAYER(m, 0);
@@ -380,8 +392,26 @@ int fq_stream_feed(fq_stream_t *st, const float *feats, int nfeat, bool final, f
         int8_t *a = st->pl[0], *b = st->pl[1], *ext = st->pl[2], *blk = st->pl[3];
         if (conv_col_range(m, l0, st->xin, st->Tmax, st->nin, t0, t0 + n, a, NULL, NULL, st->col) < 0) return -1;
         int8_t *h = st->hist;
+        /* N64-style double buffering: the next pointwise layer's weights are copied into internal RAM (the
+         * prefetch hook, on the other core) while this layer computes */
+        int pw_next = -1, pw_k = 0;
+        if (pf_on) {
+            for (int q = 1; q < m->nl && pw_next < 0; q++) if (is_pw(LAYER(m, q))) pw_next = q;
+            if (pw_next >= 0 && pw_bytes(LAYER(m, pw_next)) <= pf.cap) pf.start(pf.ctx, pf.buf[0], L_W(m, LAYER(m, pw_next)), pw_bytes(LAYER(m, pw_next)));
+        }
         for (int i = 1; i < m->nl; i++) {
             const uint8_t *l = LAYER(m, i);
+            pw_w = NULL;
+            if (pf_on && i == pw_next) {
+                bool here = pw_bytes(l) <= pf.cap;
+                if (here) pf.wait(pf.ctx);
+                int nx = -1;
+                for (int q = i + 1; q < m->nl && nx < 0; q++) if (is_pw(LAYER(m, q))) nx = q;
+                if (nx >= 0 && pw_bytes(LAYER(m, nx)) <= pf.cap)
+                    pf.start(pf.ctx, pf.buf[(pw_k + 1) & 1], L_W(m, LAYER(m, nx)), pw_bytes(LAYER(m, nx)));
+                if (here) pw_w = pf.buf[pw_k & 1];
+                pw_next = nx; pw_k++;
+            }
             int C = L_CIN(l);
             if (L_GROUPS(l) > 1) {                    /* depthwise: history + chunk, outputs for the chunk only */
                 int k1 = L_K(l) - 1, w = k1 + n;
