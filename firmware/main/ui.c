@@ -60,7 +60,7 @@ static int draw_right(ui_t *u, cart_fb_t *fb, unsigned size, int bold, int xr, i
     cart_draw_str(u->c, ST(u, size), bold, fb, xr - w, base, s);
     return w;
 }
-/* Word-wrap a plain C string (UI messages only). */
+/* Word-wrap a plain C string (UI messages only). When it doesn't fit in h, the last line ends in "...". */
 static void draw_wrap(ui_t *u, cart_fb_t *fb, unsigned size, int x, int y, int w, int h, const char *s) {
     int lh = cart_font_line_height(u->c, ST(u, size)), cy = y;
     char line[96];
@@ -74,6 +74,14 @@ static void draw_wrap(ui_t *u, cart_fb_t *fb, unsigned size, int x, int y, int w
         }
         if (s[n] && s[n] != '\n' && brk) n = brk;
         if (!n && *s != '\n') n = 1;
+        const char *rest = s + n; while (*rest == ' ' || *rest == '\n') rest++;
+        if (*rest && cy + 2 * lh > y + h) {                /* last line that fits, text left over: cut with "..." */
+            char t[96]; size_t k = 0;
+            for (const char *q = s; *q && k < sizeof t - 1; q++) t[k++] = *q == '\n' ? ' ' : *q;
+            t[k] = 0;
+            draw_fit(u, fb, size, 0, x, base_of(u, size, cy), w, t);
+            return;
+        }
         memcpy(line, s, n); line[n] = 0;
         cart_draw_str(u->c, ST(u, size), 0, fb, x, base_of(u, size, cy), line);
         cy += lh; s += n;
@@ -191,6 +199,14 @@ static int tree_is_ref(const cart_t *c, uint16_t t) {
     return strcmp(b, "reference") == 0;
 }
 #define REF_MARK "Unreviewed"
+/* A manual on the reference shelf (not a draft topic): only manuals read on continuously across sections. */
+static int tree_is_manual(const cart_t *c, uint16_t t) {
+    if (t >= c->n_trees) return 0;
+    cart_tree_t tr = cart_tree(c, t);
+    if (tr.shelf == CART_NONE) return 0;
+    char b[16]; cart_text(c, tr.shelf, 0, b, sizeof b);
+    return strcmp(b, "reference") == 0;
+}
 static int vis_trees(ui_t *u, uint8_t *out) {
     int k = 0;
     for (unsigned t = 0; t < u->c->n_trees && k < VIS_MAX; t++)
@@ -318,9 +334,10 @@ static void open_at(ui_t *u, uint16_t leaf, const uint16_t *path, int plen, int 
 static int flow(ui_t *u, int dir) {                          /* 1 if it moved to another section */
     ui_window_t *w = W(u);
     const cart_node_t *n = cart_node(u->c, w->node);
-    if (!n || n->n_choices || !tree_is_ref(u->c, n->tree)) return 0;
+    if (!n || n->n_choices || !tree_is_manual(u->c, n->tree)) return 0;      /* drafts stop at the card's end */
     uint16_t leaf, path[WALK_DEPTH]; int plen;
     if (!leaf_walk(u, cart_tree(u->c, n->tree).root, w->node, dir, &leaf, path, &plen)) return 0;
+    if (leaf == w->node) return 0;                                         /* no other section: stay put */
     open_at(u, leaf, path, plen, dir < 0);
     return 1;
 }
