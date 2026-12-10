@@ -14,7 +14,7 @@
 #include <stdio.h>
 
 #define MAXP 64                          /* passages per node we can page through */
-#define LIST_MAX 12
+#define LIST_MAX 16
 
 /* ---------------------------------------------------------------- drawing */
 static void fb_clear(cart_fb_t *fb) { memset(fb->bits, 0, (size_t)fb->stride * fb->h); }
@@ -106,12 +106,13 @@ static void draw_pic(ui_t *u, cart_fb_t *fb, uint16_t id, int y0, int h, cart_pi
 }
 
 /* ------------------------------------------------------- node page layout */
+#define CH_MAX 64                        /* choices shown per node */
 static int vis_choices(ui_t *u, const cart_node_t *n, uint8_t *out);
 typedef struct {
     const cart_node_t *n;
     int fig, nomatch, npas, per, choice_pages, total, nch, grid;
     uint8_t pp[MAXP];                    /* pages per passage */
-    uint8_t ch[64];                      /* visible choice indexes */
+    uint8_t ch[CH_MAX];                  /* visible choice indexes */
     uint16_t about; int ap;              /* reference shelf: catalog line on a manual's first screen */
 } pages_t;
 enum { SEG_FIG, SEG_PAS, SEG_NOMATCH, SEG_CHOICES, SEG_ABOUT };
@@ -169,10 +170,10 @@ static ui_window_t *W(ui_t *u) { return &u->s->win[u->s->cur]; }
 
 /* Sticky context filter: choices and sections that don't fit the chosen state /
  * season / activity are hidden. Emergency nodes always show (cart_node_visible). */
-#define VIS_MAX 64
+#define VIS_MAX 128     /* trees shown; tree indices are uint8_t (0xFF = none), so keep this < 255 */
 static int vis_choices(ui_t *u, const cart_node_t *n, uint8_t *out) {
     int k = 0;
-    for (unsigned i = 0; n && i < n->n_choices && k < VIS_MAX; i++)
+    for (unsigned i = 0; n && i < n->n_choices && k < CH_MAX; i++)
         if (cart_node_visible(u->c, cart_node_choice(u->c, n, i).to, &u->s->ctx)) out[k++] = (uint8_t)i;
     return k;
 }
@@ -342,7 +343,8 @@ static void to_passage(ui_t *u, int k) {
 }
 
 /* ------------------------------------------------------------- the menu */
-enum { MI_SEARCH, MI_FORM, MI_CPR, MI_FLASH, MI_SOS, MI_IR, MI_MESH, MI_FONT, MI_FAMILY, MI_CLEAN, MI_CONTEXT, MI_HOME, MI_LIBRARY, MI_WINDOW, MI_SIG_OFF, MI_SLEEP };
+enum { MI_SEARCH, MI_FORM, MI_CPR, MI_FLASH, MI_SOS, MI_IR, MI_MESH, MI_FONT, MI_FAMILY, MI_CLEAN, MI_CONTEXT, MI_HOME, MI_LIBRARY, MI_WINDOW, MI_SIG_OFF, MI_SLEEP, MI_COUNT };
+_Static_assert(LIST_MAX >= MI_COUNT, "menu_items can list every item once: it[LIST_MAX] must hold them all");
 #ifndef CONFIG_LIB_FULL_REFRESH_EVERY
 #define CONFIG_LIB_FULL_REFRESH_EVERY 15
 #endif
