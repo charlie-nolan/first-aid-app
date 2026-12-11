@@ -45,6 +45,7 @@ int main(int argc,char**argv){
     else if(!strcmp(cmd,"rtext")){ int m; sscanf(r,"%d %d %d %d %n",&a,&b,&x,&y,&m); int tw=sw(a,b,r+m); cart_draw_str(&c,a,b,&fb,x-tw,base(a,y),r+m); }
     else if(!strcmp(cmd,"ctext")){ int m; sscanf(r,"%d %d %d %d %n",&a,&b,&x,&y,&m); int tw=sw(a,b,r+m); cart_draw_str(&c,a,b,&fb,x-tw/2,base(a,y),r+m); }
     else if(!strcmp(cmd,"wrap")||!strcmp(cmd,"measure")){ int m; sscanf(r,"%d %d %d %d %d %d %n",&a,&b,&x,&y,&w,&h,&m); int e=wrap(a,b,x,y,w,h,r+m,cmd[0]=='w'); if(cmd[0]=='m') {printf("%d\n",e); fflush(stdout);} }
+    else if(!strcmp(cmd,"width")){ int m; sscanf(r,"%d %d %n",&a,&b,&m); printf("%d\n",sw(a,b,r+m)); fflush(stdout); }
     else if(!strcmp(cmd,"hline")){ sscanf(r,"%d %d %d",&x,&w,&y); for(int i=x;i<=w;i++)px(i,y,1); }
     else if(!strcmp(cmd,"vline")){ sscanf(r,"%d %d %d",&x,&y,&h); for(int i=y;i<=h;i++)px(x,i,1); }
     else if(!strcmp(cmd,"rect")){ sscanf(r,"%d %d %d %d",&x,&y,&w,&h); for(int i=x;i<x+w;i++){px(i,y,1);px(i,y+h-1,1);} for(int i=y;i<y+h;i++){px(x,i,1);px(x+w-1,i,1);} }
