@@ -14,6 +14,10 @@ SPECIALS = ["<pad>", "<unk>", "<bos>", "<eos>", "<src>", "<who>", "<part>", "<si
             "<kit>", "<t1>", "<t2>", "<out>", "<lm>"]
 
 
+N_SPECIAL = len(SPECIALS)
+EOS = SPECIALS.index("<eos>")
+
+
 class Vocab:
     def __init__(self, words):
         self.itos = list(SPECIALS) + [w for w in words if w not in SPECIALS]
@@ -68,6 +72,10 @@ class TinyLM(nn.Module):
         self.pos = nn.Embedding(ctx, d)
         self.blocks = nn.ModuleList(Block(d, heads, ff, n_exp, ff_exp) for _ in range(layers))
         self.lnf = nn.LayerNorm(d)
+        # copy head: each output word may point at a prompt position (source / slot word)
+        self.cq = nn.Linear(d, d, bias=False)
+        self.ck = nn.Linear(d, d, bias=False)
+        self.gate = nn.Linear(d, 1)
         self.apply(self._init)
 
     @staticmethod
@@ -75,14 +83,43 @@ class TinyLM(nn.Module):
         if isinstance(m, (nn.Linear, nn.Embedding)):
             nn.init.normal_(m.weight, std=0.02)
 
-    def forward(self, idx, topic=None):
+    def hidden(self, idx, topic=None):
         T = idx.shape[1]
         x = self.tok(idx) + self.pos(torch.arange(T, device=idx.device))
         if topic is None:
             topic = torch.zeros(idx.shape[0], dtype=torch.long, device=idx.device)
         for b in self.blocks:
             x = b(x, topic)
-        return self.lnf(x) @ self.tok.weight.T   # tied output
+        return self.lnf(x)
+
+    def forward(self, idx, topic=None):
+        return self.hidden(idx, topic) @ self.tok.weight.T   # tied output
+
+    def logprobs(self, idx, topic, n_prompt, allowed=None):
+        """Pointer-generator log p(next token) for every position.
+        n_prompt[b]: positions < n_prompt are the prompt (copy sources).
+        allowed[b]: bool [V] fence; the vocab softmax is taken over it only, so
+        the device never has to score all V words."""
+        B, T = idx.shape
+        V = self.tok.weight.shape[0]
+        h = self.hidden(idx, topic)
+        vl = h @ self.tok.weight.T
+        vl[..., :N_SPECIAL] = float("-inf")
+        vl[..., EOS] = (h @ self.tok.weight[EOS])
+        if allowed is not None:
+            vl = vl.masked_fill(~allowed[:, None, :], float("-inf"))
+        pv = F.softmax(vl, -1)
+        sc = (self.cq(h) @ self.ck(h).transpose(1, 2)) / math.sqrt(h.shape[-1])
+        pos = torch.arange(T, device=idx.device)
+        keyok = (pos[None, :] < n_prompt[:, None]) & (idx >= N_SPECIAL)           # B x T
+        causal = pos[None, :, None] >= pos[None, None, :]                         # 1 x T x T
+        m = keyok[:, None, :] & causal
+        sc = sc.masked_fill(~m, float("-inf"))
+        has = m.any(-1, keepdim=True)
+        att = torch.where(has, F.softmax(sc.masked_fill(~has, 0.0), -1), torch.zeros_like(sc))
+        pc = torch.zeros(B, T, V, device=idx.device).scatter_add_(2, idx[:, None, :].expand(B, T, T), att)
+        g = torch.sigmoid(self.gate(h)).masked_fill(~has, 1.0)
+        return torch.log(g * pv + (1 - g) * pc + 1e-9)
 
     def n_params(self, active=False):
         n = sum(p.numel() for p in self.parameters())
@@ -103,32 +140,28 @@ def build_prompt(vocab, src_toks, slots, tier):
 @torch.no_grad()
 def generate(model, vocab, prompt_ids, allowed_ids=None, topic=0, max_new=80,
              temperature=0.0, gen=None):
-    """Greedy (or sampled) decode. allowed_ids = the copy fence (None = unfenced)."""
+    """Greedy (or sampled) pointer-generator decode. allowed_ids = the copy fence
+    (None = unfenced: vocab over all words, copy over prompt)."""
     model.eval()
     ids = list(prompt_ids)
-    eos = vocab.stoi["<eos>"]
-    mask = None
+    V = len(vocab)
+    allowed = None
     if allowed_ids is not None:
-        mask = torch.full((len(vocab),), float("-inf"))
-        mask[list(allowed_ids) + [eos]] = 0.0
-    ctx = model.cfg["ctx"]
+        allowed = torch.zeros(1, V, dtype=torch.bool)
+        allowed[0, list(allowed_ids)] = True
+        allowed[0, EOS] = True
+    n_prompt = torch.tensor([len(prompt_ids)])
     t = torch.tensor([topic])
     out = []
     for _ in range(max_new):
-        if len(ids) >= ctx:
+        if len(ids) >= model.cfg["ctx"]:
             break
-        logits = model(torch.tensor([ids]), t)[0, -1]
-        keep = logits[eos].clone()
-        logits[:len(SPECIALS)] = float("-inf")
-        logits[eos] = keep
-        if mask is not None:
-            logits = logits + mask
+        lp = model.logprobs(torch.tensor([ids]), t, n_prompt, allowed)[0, -1]
         if temperature > 0:
-            p = F.softmax(logits / temperature, -1)
-            nxt = int(torch.multinomial(p, 1, generator=gen))
+            nxt = int(torch.multinomial(F.softmax(lp / temperature, -1), 1, generator=gen))
         else:
-            nxt = int(logits.argmax())
-        if nxt == eos:
+            nxt = int(lp.argmax())
+        if nxt == EOS:
             break
         ids.append(nxt)
         out.append(nxt)

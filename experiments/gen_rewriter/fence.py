@@ -152,6 +152,17 @@ def verify(src_text, slots, out_tokens, min_coverage=1.0):
         need = set(tokenize(slots["part"]))
         if not need <= set(out_tokens):
             reasons.append("slot-missing")
+    # no repeated content: each content word at most as often as source + slots provide
+    avail = {}
+    for t in src + slot_tokens(slots):
+        for v in inflections(t):
+            avail[v] = avail.get(v, 0) + 1
+    seen = {}
+    for t in content_words(out_tokens):
+        seen[t] = seen.get(t, 0) + 1
+    rep = [t for t, c in seen.items() if c > avail.get(t, 0)]
+    if rep:
+        reasons.append("repeat:" + " ".join(rep[:3]))
     if len(out_tokens) > 2 * len(src) + 12:
         reasons.append("too-long")
     return (not reasons), reasons

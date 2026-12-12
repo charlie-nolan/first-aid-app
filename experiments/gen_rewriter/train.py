@@ -127,7 +127,8 @@ def save(model, path):
 def load(path):
     ck = torch.load(path, weights_only=False)
     m = TinyLM(**ck["cfg"])
-    m.load_state_dict(ck["sd"])
+    missing, unexpected = m.load_state_dict(ck["sd"], strict=False)
+    assert not unexpected and all(k.split(".")[0] in ("cq", "ck", "gate") for k in missing), (missing, unexpected)
     return m
 
 
@@ -193,12 +194,21 @@ def encode_example(vocab, e, target=None):
     return p, t
 
 
-def seq_logp(model, vocab, pairs, topics):
-    """Sum log p(target | prompt) for each (prompt, target)."""
+def fence_mask(vocab, batch):
+    m = torch.zeros(len(batch), len(vocab), dtype=torch.bool)
+    for i, e in enumerate(batch):
+        ids = vocab.enc(sorted(allowed_set(tokenize(e["src"]), e["slots"])))
+        m[i, ids] = True
+        m[i, vocab.stoi["<eos>"]] = True
+    return m
+
+
+def seq_logp(model, vocab, pairs, topics, allowed=None):
+    """Sum log p(target | prompt) for each (prompt, target), pointer-generator."""
     seqs = [p + t for p, t in pairs]
     x = pad(seqs)
-    lg = model(x[:, :-1], topics)
-    lp = F.log_softmax(lg, -1)
+    n_prompt = torch.tensor([len(p) for p, _ in pairs])
+    lp = model.logprobs(x[:, :-1], topics, n_prompt, allowed)
     tgt = x[:, 1:]
     mask = torch.zeros_like(tgt, dtype=torch.float)
     for i, (p, t) in enumerate(pairs):
@@ -224,7 +234,7 @@ def stage_sft(a):
         return rng.sample(pool, a.bs)
 
     def loss_fn(m, b):
-        lp, n = seq_logp(m, vocab, [encode_example(vocab, e) for e in b], topic_ids(b))
+        lp, n = seq_logp(m, vocab, [encode_example(vocab, e) for e in b], topic_ids(b), fence_mask(vocab, b))
         return -(lp.sum() / n.sum())
 
     run_steps(a, model, a.sft_steps, batch, loss_fn, 5e-4, "sft")
@@ -273,11 +283,12 @@ def stage_dpo(a):
         ch = [encode_example(vocab, e, c) for e, c, _, _ in b]
         rj = [encode_example(vocab, e, r) for e, _, r, _ in b]
         tp = topic_ids(es)
-        lc, nc = seq_logp(m, vocab, ch, tp)
-        lr_, _ = seq_logp(m, vocab, rj, tp)
+        fm = fence_mask(vocab, es)
+        lc, nc = seq_logp(m, vocab, ch, tp, fm)
+        lr_, _ = seq_logp(m, vocab, rj, tp, fm)
         with torch.no_grad():
-            rc, _ = seq_logp(ref, vocab, ch, tp)
-            rr, _ = seq_logp(ref, vocab, rj, tp)
+            rc, _ = seq_logp(ref, vocab, ch, tp, fm)
+            rr, _ = seq_logp(ref, vocab, rj, tp, fm)
         logits = a.beta * ((lc - rc) - (lr_ - rr))
         dpo = -F.logsigmoid(logits).mean()
         rpo = -(lc / nc).mean()          # keep the chosen likely (cyberdeck v3 rpo)
@@ -336,8 +347,9 @@ def pref_acc(model, vocab, exs, n=200):
     for e in rng.sample(exs, min(n, len(exs))):
         for kind, r in e["rejects"]:
             tp = topic_ids([e])
-            lc, _ = seq_logp(model, vocab, [encode_example(vocab, e)], tp)
-            lr_, _ = seq_logp(model, vocab, [encode_example(vocab, e, r)], tp)
+            fm = fence_mask(vocab, [e])
+            lc, _ = seq_logp(model, vocab, [encode_example(vocab, e)], tp, fm)
+            lr_, _ = seq_logp(model, vocab, [encode_example(vocab, e, r)], tp, fm)
             acc[kind][0] += int(lc > lr_)
             acc[kind][1] += 1
     return {k: round(v[0] / v[1], 3) for k, v in sorted(acc.items())}
