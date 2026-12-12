@@ -39,6 +39,10 @@ BODY_RE = re.compile(r"\bthe\s+(?:(?:injured|affected|fractured|wounded)\s+(?:li
                      r"|limb|extremity|arm or leg)\b", re.I)
 
 
+WOUND_RE = re.compile(r"\bthe\s+(wound|injury|burn|bite|bite site|sting site|injured site|wound site|affected skin)\b", re.I)
+LIMBWORD_RE = re.compile(r"\bthe\s+(?:injured\s+|affected\s+)?(arm|leg)\b", re.I)
+
+
 def tokenize(text):
     return [t.lower() for t in TOKEN_RE.findall(text)]
 
@@ -148,7 +152,8 @@ def verify(src_text, slots, out_tokens, min_coverage=1.0):
         if cov < min_coverage:
             reasons.append(f"coverage:{cov:.2f}")
     # slot body part / side must appear if given and the source had a generic body word
-    if slots.get("part") and set(tokenize(slots["part"])) & LIMB_PARTS and BODY_RE.search(src_text):
+    if slots.get("part") and ((set(tokenize(slots["part"])) & LIMB_PARTS and BODY_RE.search(src_text))
+                              or (not slots.get("who") and WOUND_RE.search(src_text))):
         need = set(tokenize(slots["part"]))
         if not need <= set(out_tokens):
             reasons.append("slot-missing")

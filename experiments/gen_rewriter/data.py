@@ -25,7 +25,7 @@ expose inspect control maintain allow encourage help get make leave let
 PERSON_RE = re.compile(r"\b(the|a|an|each|every)\s+(injured\s+|affected\s+|sick\s+|ill\s+)?"
                        r"(casualty|patient|victim|person|individual|survivor|service member|soldier)('s)?\b",
                        re.I)
-from fence import BODY_RE
+from fence import BODY_RE, WOUND_RE, LIMBWORD_RE
 
 TOPICS = {
     "bleeding": ["bleed", "tourniquet", "hemorrhage", "wound", "pressure dressing", "gauze"],
@@ -163,8 +163,19 @@ def _poss(who):
 
 
 def rewrite_t1(text, slots, who):
-    """Tier 1: swap generic referents for the slots, fix agreement and person."""
+    """Tier 1: swap generic referents for the slots, fix agreement and person.
+    who=None: keep the manual's own subject wording, swap body part only."""
     s = text
+    if who is None:
+        part = slots.get("part") or ""
+        cls = slots.get("_cls")
+        if part and cls in ("leg", "arm"):
+            s = BODY_RE.sub(lambda m: f"the {part}", s, count=1)
+            s = BODY_RE.sub(lambda m: f"the {part.split()[-1]}", s)
+            s = LIMBWORD_RE.sub(lambda m: f"the {part}" if m.group(1).lower() == cls else m.group(0), s, count=1)
+        if part:
+            s = WOUND_RE.sub(lambda m: f"the {m.group(1)} on the {part}", s, count=1)
+        return tokenize(s)
     subj, obj, poss = who[1], who[2], who[3]
     person = slots["who"]
     part = slots.get("part") or ""
@@ -279,7 +290,7 @@ def corruptions(src_tokens, good, slots, rng):
     if len(g) > 8:
         outs.append(("truncate", g[: len(g) // 2] + ["."]))
     # wrong person (glue words are always allowed, so this is the classic leak)
-    if slots["who"] != "you" and "you" not in g:
+    if slots["who"] and slots["who"] != "you" and "you" not in g:
         wp = [("you" if t in ("they",) else "your" if t == "their" else t) for t in g]
         if wp != g:
             outs.append(("wrong-person", wp))
@@ -301,13 +312,16 @@ def corruptions(src_tokens, good, slots, rng):
     return outs
 
 
-def make_examples(steps, n_per_step, tiers, seed=0):
+def make_examples(steps, n_per_step, tiers, seed=0, person=True):
     rng = random.Random(seed)
     ex = []
     for st in steps:
         src = tokenize(st["text"])
         for _ in range(n_per_step):
             slots, who = sample_scenario(rng, st["topic"])
+            if not person:
+                who = None
+                slots["who"] = ""
             t1 = rewrite_t1(st["text"], slots, who)
             for tier in tiers:
                 tgt = t1

@@ -55,10 +55,14 @@ def split_of(section):
 # ---------------------------------------------------------------- build
 def stage_build(a):
     steps = data.load_steps(a.steps)
-    steps = [s for s in steps if data.PERSON_RE.search(s["text"]) or data.BODY_RE.search(s["text"])
-             or random.Random(s["id"]).random() < 0.15]  # some copy-through steps
-    ex = data.make_examples(steps, a.per_step, [1], seed=a.seed)
-    ex += data.make_examples(steps, a.per_step * 4, [2], seed=a.seed + 1)  # tier 2 is rarer
+    if a.no_person:   # Charlie 12-11: subject swaps not wanted; body part / side only
+        steps = [s for s in steps if data.BODY_RE.search(s["text"]) or data.WOUND_RE.search(s["text"])
+                 or data.LIMBWORD_RE.search(s["text"]) or random.Random(s["id"]).random() < 0.1]
+    else:
+        steps = [s for s in steps if data.PERSON_RE.search(s["text"]) or data.BODY_RE.search(s["text"])
+                 or random.Random(s["id"]).random() < 0.15]  # some copy-through steps
+    ex = data.make_examples(steps, a.per_step, [1], seed=a.seed, person=not a.no_person)
+    ex += data.make_examples(steps, a.per_step * 4, [2], seed=a.seed + 1, person=not a.no_person)
     kept = []
     rej = collections.Counter()
     for e in ex:
@@ -410,6 +414,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--size", default="S", choices=list(SIZES))
     ap.add_argument("--moe", action="store_true")
+    ap.add_argument("--no-person", action="store_true")
     ap.add_argument("--ctx", type=int, default=160)
     ap.add_argument("--bs", type=int, default=32)
     ap.add_argument("--per-step", type=int, default=4)
