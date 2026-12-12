@@ -55,14 +55,26 @@ def split_of(section):
 # ---------------------------------------------------------------- build
 def stage_build(a):
     steps = data.load_steps(a.steps)
-    if a.no_person:   # Charlie 12-11: subject swaps not wanted; body part / side only
+    if a.mix:   # all steps in person mode + body-part steps in body-only mode (more distinct steps)
+        allst = steps
+        pst = [s for s in allst if data.PERSON_RE.search(s["text"]) or data.BODY_RE.search(s["text"])
+               or random.Random(s["id"]).random() < 0.15]
+        bst = [s for s in allst if data.BODY_RE.search(s["text"]) or data.WOUND_RE.search(s["text"])
+               or data.LIMBWORD_RE.search(s["text"]) or random.Random(s["id"]).random() < 0.1]
+        ex = data.make_examples(pst, a.per_step, [1], seed=a.seed)
+        ex += data.make_examples(pst, a.per_step * 4, [2], seed=a.seed + 1)
+        ex += data.make_examples(bst, a.per_step * 3, [1], seed=a.seed + 2, person=False)
+        ex += data.make_examples(bst, a.per_step * 12, [2], seed=a.seed + 3, person=False)
+        steps = pst
+    elif a.no_person:   # Charlie 12-11: subject swaps not wanted; body part / side only
         steps = [s for s in steps if data.BODY_RE.search(s["text"]) or data.WOUND_RE.search(s["text"])
                  or data.LIMBWORD_RE.search(s["text"]) or random.Random(s["id"]).random() < 0.1]
     else:
         steps = [s for s in steps if data.PERSON_RE.search(s["text"]) or data.BODY_RE.search(s["text"])
                  or random.Random(s["id"]).random() < 0.15]  # some copy-through steps
-    ex = data.make_examples(steps, a.per_step, [1], seed=a.seed, person=not a.no_person)
-    ex += data.make_examples(steps, a.per_step * 4, [2], seed=a.seed + 1, person=not a.no_person)
+    if not a.mix:
+        ex = data.make_examples(steps, a.per_step, [1], seed=a.seed, person=not a.no_person)
+        ex += data.make_examples(steps, a.per_step * 4, [2], seed=a.seed + 1, person=not a.no_person)
     kept = []
     rej = collections.Counter()
     for e in ex:
@@ -329,18 +341,20 @@ def evaluate(a, model, vocab, exs, n=None, fenced=True, review=None):
         p = build_prompt(vocab, src, e["slots"], e["tier"])
         out = vocab.dec(generate(model, vocab, p, allowed, TOPICS.index(e["topic"]) if e["topic"] in TOPICS else 0))
         ok, r = verify(e["src"], e["slots"], out)
-        res[e["tier"]][0] += ok
-        res[e["tier"]][1] += 1
-        exact[e["tier"]][0] += out == e["target"]
-        exact[e["tier"]][1] += 1
+        keys = [e["tier"]] + ([f"{e['tier']}b"] if not e["slots"].get("who") else [])
+        for k in keys:
+            res[k][0] += ok
+            res[k][1] += 1
+            exact[k][0] += out == e["target"]
+            exact[k][1] += 1
         if not ok:
             reasons[r[0].split(":")[0]] += 1
         if review is not None:
             review.append({"tier": e["tier"], "slots": e["slots"], "source": e["src"],
                            "rewrite": detok(out), "verifier": "pass" if ok else "FAIL " + ";".join(r),
                            "shown": detok(out) if ok else e["src"]})
-    return ({f"t{k}_pass": round(v[0] / v[1], 3) for k, v in sorted(res.items())}
-            | {f"t{k}_exact": round(v[0] / v[1], 3) for k, v in sorted(exact.items())}
+    return ({f"t{k}_pass": round(v[0] / v[1], 3) for k, v in sorted(res.items(), key=str)}
+            | {f"t{k}_exact": round(v[0] / v[1], 3) for k, v in sorted(exact.items(), key=str)}
             | {"fail_reasons": dict(reasons)})
 
 
@@ -379,7 +393,8 @@ def stage_eval(a):
         w = i / 10
         m = blend(sft, dpo, w)
         r = evaluate(a, m, vocab, val, nval)
-        score = (r.get("t1_pass", 0) + r.get("t2_pass", 0)) / 2
+        score = ((r.get("t1b_pass", 0) + r.get("t2b_pass", 0)) / 2 if "t1b_pass" in r
+                 else (r.get("t1_pass", 0) + r.get("t2_pass", 0)) / 2)
         sweep[f"{w:.1f}"] = r | {"score": round(score, 3)}
         log(a.out, f"blend dpo={w:.1f} {json.dumps(r)}")
     best = max(sweep, key=lambda k: (sweep[k]["score"], -abs(float(k) - 0.5)))
@@ -415,6 +430,7 @@ def main():
     ap.add_argument("--size", default="S", choices=list(SIZES))
     ap.add_argument("--moe", action="store_true")
     ap.add_argument("--no-person", action="store_true")
+    ap.add_argument("--mix", action="store_true")
     ap.add_argument("--ctx", type=int, default=160)
     ap.add_argument("--bs", type=int, default=32)
     ap.add_argument("--per-step", type=int, default=4)
