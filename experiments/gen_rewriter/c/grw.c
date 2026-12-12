@@ -27,6 +27,9 @@ typedef struct {
     mat8 tok, pos;
     layer_t *ly;
     const float *lnfw, *lnfb;
+    mat8 cq, ck;              /* copy head */
+    const float *gw, *gb;
+    float *hk;                /* copy keys of prompt positions [ctx][d] */
     float *kc, *vc;           /* KV cache [L][ctx][d] */
     float *x, *y, *q, *att, *hid;
     uint8_t *blob;
@@ -76,6 +79,8 @@ int grw_load(grw_t *g, const char *path) {
         }
     }
     p = rd_vec(p, &g->lnfw, d); p = rd_vec(p, &g->lnfb, d);
+    p = rd_mat(p, &g->cq, d, d); p = rd_mat(p, &g->ck, d, d);
+    p = rd_vec(p, &g->gw, d); p = rd_vec(p, &g->gb, 1);
     if ((long)(p - g->blob) != n) return -4;
     size_t kv = (size_t)g->L * g->ctx * d;
     g->kc = calloc(kv, 4); g->vc = calloc(kv, 4);
@@ -83,6 +88,7 @@ int grw_load(grw_t *g, const char *path) {
     if (3 * d > big) big = 3 * d;
     g->x = calloc(d, 4); g->y = calloc(d, 4); g->q = calloc(big, 4);
     g->att = calloc(g->ctx, 4); g->hid = calloc(big, 4);
+    g->hk = calloc((size_t)g->ctx * d, 4);
     return 0;
 }
 
@@ -165,24 +171,58 @@ static void step(grw_t *g, int id, int t, int topic) {
 #define EOS_ID 3
 #define N_SPECIAL 13
 
-/* fenced greedy decode; returns number of output ids */
+/* fenced greedy pointer-generator decode; returns number of output ids.
+ * p(w) = g * softmax_over_fence(h . tok[w]) + (1-g) * sum_{prompt j with id w} att_j
+ * Only the fenced rows of tok are read; copy keys are computed once per prompt. */
 int grw_decode(grw_t *g, const uint32_t *prompt, int np, const uint32_t *allowed, int na,
                int topic, uint32_t *out, int max_out) {
-    int t = 0, no = 0;
-    for (; t < np; t++) step(g, prompt[t], t, topic);
-    float row[1024];
+    int d = g->d, t = 0, no = 0;
+    for (; t < np; t++) {
+        step(g, prompt[t], t, topic);
+        matvec(&g->ck, g->y, g->hk + (size_t)t * d);
+    }
+    static float row[1024], q[1024], pv[1024], sc[512];
     while (no < max_out && t < (int)g->ctx) {
-        /* score EOS + each allowed word: dot(hidden, tok row) -- only na+1 rows read */
-        int best = EOS_ID;
-        rowdeq(&g->tok, EOS_ID, row);
-        float bs = 0;
-        for (uint32_t c = 0; c < g->d; c++) bs += g->y[c] * row[c];
-        for (int a = 0; a < na; a++) {
-            if (allowed[a] < N_SPECIAL) continue;
-            rowdeq(&g->tok, allowed[a], row);
+        float gl = g->gb[0];
+        for (int c = 0; c < d; c++) gl += g->gw[c] * g->y[c];
+        float gate = 1.0f / (1.0f + expf(-gl));
+        /* vocab part over EOS + fence */
+        int nv = na + 1;
+        float mx = -1e30f;
+        for (int a = 0; a < nv; a++) {
+            uint32_t w = a < na ? allowed[a] : EOS_ID;
+            if (w < N_SPECIAL && w != EOS_ID) { pv[a] = -1e30f; continue; }
+            rowdeq(&g->tok, w, row);
             float s = 0;
-            for (uint32_t c = 0; c < g->d; c++) s += g->y[c] * row[c];
-            if (s > bs) { bs = s; best = allowed[a]; }
+            for (int c = 0; c < d; c++) s += g->y[c] * row[c];
+            pv[a] = s;
+            if (s > mx) mx = s;
+        }
+        float z = 0;
+        for (int a = 0; a < nv; a++) { pv[a] = pv[a] <= -1e29f ? 0 : expf(pv[a] - mx); z += pv[a]; }
+        /* copy part over prompt positions holding real words */
+        matvec(&g->cq, g->y, q);
+        float cm = -1e30f, cz = 0, isd = 1.0f / sqrtf((float)d);
+        int any = 0;
+        for (int j = 0; j < np; j++) {
+            if (prompt[j] < N_SPECIAL) { sc[j] = -1e30f; continue; }
+            float s = 0;
+            const float *k = g->hk + (size_t)j * d;
+            for (int c = 0; c < d; c++) s += q[c] * k[c];
+            sc[j] = s * isd; any = 1;
+            if (sc[j] > cm) cm = sc[j];
+        }
+        if (!any) gate = 1.0f;
+        for (int j = 0; j < np; j++) { sc[j] = sc[j] <= -1e29f ? 0 : expf(sc[j] - cm); cz += sc[j]; }
+        /* combine; candidates = fence + EOS (prompt words are inside the fence) */
+        int best = EOS_ID; float bp = -1;
+        for (int a = 0; a < nv; a++) {
+            uint32_t w = a < na ? allowed[a] : EOS_ID;
+            if (w < N_SPECIAL && w != EOS_ID) continue;
+            float p = gate * pv[a] / z, cp = 0;
+            if (any) for (int j = 0; j < np; j++) if (prompt[j] == w) cp += sc[j];
+            if (any) p += (1 - gate) * cp / cz;
+            if (p > bp) { bp = p; best = w; }
         }
         if (best == EOS_ID) break;
         out[no++] = best;

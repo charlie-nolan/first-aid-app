@@ -11,7 +11,7 @@ GRW1 layout (little endian):
     tok[V][d], pos[ctx][d]
     per layer: ln1.w, ln1.b, qkv[3d][d], proj[d][d], ln2.w, ln2.b, ff1[ff][d], ff2[d][ff],
                if n_exp: per expert e1t[ff_exp][d], e2t[d][ff_exp]
-    lnf.w, lnf.b
+    lnf.w, lnf.b, cq[d][d], ck[d][d], gate.w[d], gate.b[1]   (copy head)
 The embedding table can stay in flash: each token reads one tok row, and the
 output layer only scores the fenced words (~30-80 rows), never all V.
 """
@@ -21,6 +21,7 @@ import struct
 import sys
 
 import torch
+torch.set_num_threads(1)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from train import load, load_build, TOPICS, encode_example  # noqa: E402
@@ -81,6 +82,9 @@ def export(out):
                 sim[p + "e1"] = torch.stack(e1s)
                 sim[p + "e2"] = torch.stack(e2s)
         put_vec(f, sd["lnf.weight"]); put_vec(f, sd["lnf.bias"])
+        sim["cq.weight"] = put_mat(f, sd["cq.weight"], sim)
+        sim["ck.weight"] = put_mat(f, sd["ck.weight"], sim)
+        put_vec(f, sd["gate.weight"][0]); put_vec(f, sd["gate.bias"])
     size = os.path.getsize(os.path.join(out, "model.grw"))
     # int8-simulated torch model (what the C decoder should reproduce)
     sd.update(sim)
