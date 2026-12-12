@@ -2,7 +2,7 @@
 
 Ask: port `c/grw.c` to the S3 as a bench app and report tokens/s. No UI work.
 
-Files (public-text model, safe to commit/flash): `/mnt/project-files/gen-rewriter/run2_public/`
+Files (public-text model, safe to commit/flash): `experiments/gen_rewriter/models/run2_public/`
 model.grw (3.76 MB, GRW1 int8, 16-byte aligned), parity.bin (40 cases), vocab.txt.
 Host reference: `cc -O2 -o grw c/grw.c -lm && ./grw model.grw parity.bin` -> `parity 40/40`.
 
