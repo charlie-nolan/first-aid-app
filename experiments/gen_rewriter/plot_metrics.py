@@ -12,6 +12,10 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 out, png, title = sys.argv[1], sys.argv[2], sys.argv[3]
 m = json.load(open(os.path.join(out, "metrics.json")))
+if "t1b_pass" in m["test_fenced"]:   # mixed run: plot the body-part-only scores
+    for blk in [m["test_fenced"], m["test_unfenced"], m["test_sft_fenced"]] + list(m["sweep"].values()):
+        blk["t1_pass"], blk["t2_pass"] = blk.get("t1b_pass", 0), blk.get("t2b_pass", 0)
+    title += " (body-part rewrites)"
 ws = sorted(m["sweep"], key=float)
 fig, ax = plt.subplots(1, 3, figsize=(15, 4.6))
 
