@@ -23,3 +23,20 @@ Never tuned on the eval clips.
 
     bash experiments/s3native/run_test1.sh smoke   # 10 steps: s/step, VRAM, ETA
     bash experiments/s3native/run_test1.sh         # smoke, train, eval (+ every early exit), screenshots
+
+## The framework (build the flow before training)
+
+Plan: https://claude.ai/artifact/BQtWrhanuQPheZuboL5Vsy. The Ear trains only inside a finished, tuned flow.
+
+| Milestone | Code | Status |
+|---|---|---|
+| M0 frozen interfaces | `framework/spec.py` -> generated `framework/s3n_format.h` | done, sizes/offsets tested against C |
+| M1 reference flow | `bank.py` (flash file), `count.py` (bank by counting), `flow.py` (F1 life, F3 sound IDs, F4 index, F6 listeners, F7 Judge), `harness.py` (scoreboard) | done |
+| M2 scenario factory | `factory.py` (Ollama phrasings, repel set, Piper voices, leak check) | built; real run on the PC |
+| M3 tune the flow | `sweep.py`, `pc_ear.py` (today's m model as stand-in Ear) | built; run on the PC |
+| M4 C engine | `engine/s3n_engine.c` + `framework/cengine.py` | done, bit-exact with flow.py |
+| M5 real bank | Aerie + Red Cross through the library pipeline, on the PC only | next |
+| M6 Ear in the flow | `loopear/train.py --spans --qat` (64-value output head, word loss), `loopear/spans.py`, `run_m6.sh` | built |
+
+    PYTHONPATH=experiments/s3native python -m pytest -q experiments/s3native/tests
+    PYTHONPATH=experiments/s3native python -m framework.harness --out /tmp/s3n   # toy text Ear, plumbing only

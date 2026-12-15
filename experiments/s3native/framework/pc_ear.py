@@ -35,6 +35,8 @@ def make(run: str, train_wavs: list, n_fit: int = 300):
     d = torch.load(WORK / "speech" / "runs" / run / "best.pt", map_location="cpu")
     m = make_model(d.get("size", "s")); m.load_compat(d["model"]); m.eval()
     cache = WORK / "speech" / "runs" / run / "s3n_proj.npz"
+    if hasattr(m, "emb"):                     # the looped Ear already outputs 64 values: no projection
+        return TorchEar(m, np.eye(64, dtype=np.float32), 1.0, G2P())
     if cache.exists():
         z = np.load(cache); proj, scale = z["proj"], float(z["scale"])
     else:

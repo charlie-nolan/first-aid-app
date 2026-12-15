@@ -28,6 +28,7 @@ from fasr.phones import BLANK
 from fasr.train import Pauser, evaluate, feature_stats, move_opt
 
 from .model import LoopedEar, make_model
+from .qat import load_plain, plain_state
 
 WORK = Path(os.environ.get("WORK", "/mnt/data/first-aid-gpu"))
 
@@ -59,6 +60,11 @@ def main(argv=None):
     ap.add_argument("--ckpt-min", type=float, default=10)
     ap.add_argument("--eval-min", type=float, default=30)
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--spans", type=Path, help="jsonl {wav, spans:[[word,t0,t1],...]} (loopear.spans): adds the "
+                    "in-flow word loss on the 64-value Ear output")
+    ap.add_argument("--emb-w", type=float, default=0.5, help="weight of the word loss")
+    ap.add_argument("--emb-temp", type=float, default=0.07)
+    ap.add_argument("--qat", action="store_true", help="int8 fake-quant on conv weights from step 0")
     ap.add_argument("--cpu", action="store_true")
     ap.add_argument("--smoke", type=int, default=0, help="run this many steps, report speed/VRAM/ETA, exit")
     a = ap.parse_args(argv)
@@ -95,17 +101,33 @@ def main(argv=None):
         exits = []
     teacher = load_run(a.teacher, dev) if a.teacher and a.kd > 0 else None
 
+    spans, wid = {}, {}
+    if a.spans:
+        import json
+        for line in a.spans.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                spans[str(r["wav"])] = [(w, int(t0), int(t1)) for w, t0, t1 in r["spans"]]
+                for w, *_ in r["spans"]:
+                    wid.setdefault(w, len(wid))
+        model.word_table = torch.nn.Parameter(torch.randn(len(wid), 64, device=dev) * 0.1)
+        say(f"word loss: {len(spans)} clips with spans, {len(wid)} words, weight {a.emb_w}")
+
+    if a.qat:
+        from .qat import enable
+        say(f"QAT: int8 fake quant on {enable(model)} conv layers")
+
     ck = run / "ckpt.pt"
     state = {"step": 0, "secs": 0.0, "best": 9.9}
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-2)
     if ck.exists() and not a.smoke:
         d = torch.load(ck, map_location=dev)
-        model.load_compat(d["model"]); opt.load_state_dict(d["opt"]); state = d["state"]
+        model.load_compat(load_plain(model, d["model"])); opt.load_state_dict(d["opt"]); state = d["state"]
         say(f"resumed {a.run} at step {state['step']}, {state['secs']/3600:.2f} h done, best PER {state['best']:.3f}")
     else:
         if a.init:
             d = torch.load(WORK / "speech" / "runs" / a.init / "best.pt", map_location=dev)
-            model.load_compat(d["model"])
+            model.load_compat(load_plain(model, d["model"]))
             say(f"init from {a.init}/best.pt")
             # keep the init run's normalisation (mu/sd came with its weights)
         elif teacher is not None:   # same input normalisation as the teacher
@@ -125,7 +147,7 @@ def main(argv=None):
 
     def save(path=ck):
         tmp = path.with_suffix(".tmp")
-        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "state": state, "size": a.size,
+        torch.save({"model": plain_state(model), "opt": opt.state_dict(), "state": state, "size": a.size,
                     "teacher": a.teacher, "kd": a.kd, "exits": exits}, tmp)
         os.replace(tmp, path)
 
@@ -151,7 +173,7 @@ def main(argv=None):
         while used() < budget and not pauser.stop:
             dl = torch.utils.data.DataLoader(SpeechSet(items, aug), batch_size=a.bs, collate_fn=collate,
                                              sampler=weighted_sampler(items, 20000), num_workers=a.workers)
-            for X, xl, Y, yl, _ in dl:
+            for X, xl, Y, yl, ids_b in dl:
                 if pauser.stop or used() >= budget:
                     break
                 if pauser.wanted():
@@ -177,9 +199,10 @@ def main(argv=None):
                     g["lr"] = lr_at(state["secs"] + time.time() - t_mark)
                 with torch.autocast(dev.type, enabled=dev.type == "cuda"):
                     if looped:
-                        lp, taps = model.forward_exits(f, exits)
+                        hx, tx = model.trunk(f, exits=tuple(exits))
+                        lp, taps = model.logp(hx), {k: model.logp(v) for k, v in tx.items()}
                     else:
-                        lp, taps = model(f), {}
+                        hx, lp, taps = None, model(f), {}
                     if teacher is not None:
                         with torch.no_grad():
                             tlp = teacher(f)
@@ -196,6 +219,19 @@ def main(argv=None):
                     kd = (kl * mask).sum() / mask.sum().clamp(min=1)
                     loss = loss + a.kd * kd
                     parts["kd"] = kd.item()
+                if spans and hx is not None and a.emb_w > 0:
+                    em = model.embed(hx.float())                 # [B, 64, T] unit-norm frames
+                    vs, ys = [], []
+                    for bi, it in enumerate(ids_b):
+                        for w, t0, t1 in spans.get(str(items[it]["wav"]), ()):
+                            if t1 <= em.shape[2] and t1 > t0:
+                                vs.append(em[bi, :, t0:t1].mean(1)); ys.append(wid[w])
+                    if vs:
+                        V = F.normalize(torch.stack(vs), dim=1)
+                        Wt = F.normalize(model.word_table, dim=1)
+                        wl = F.cross_entropy(V @ Wt.T / a.emb_temp, torch.tensor(ys, device=dev))
+                        loss = loss + a.emb_w * wl
+                        parts["word"] = wl.item()
                 opt.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)

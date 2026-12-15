@@ -80,8 +80,9 @@ class TorchEar:
         t = self.torch
         with t.no_grad():
             f = logmel_torch(t.from_numpy(wav).float()[None])
-            h = self.m.features(f)                     # [1, C, T] trunk output (fasr and loopear alike)
-            lp = self.m(f)                             # [1, T, tokens] log-probs (CTC head)
+            x = self.m.features(f)                     # [1, C, T] trunk output (fasr and loopear alike)
+            lp = self.m.logp(x) if hasattr(self.m, "emb") else self.m(f)   # [1, T, tokens] (CTC head)
+            h = self.m.embed(x) if hasattr(self.m, "emb") else x          # looped Ear: its own 64-value output
         h = h[0].cpu().numpy()                          # [C, T] channel-major
         return h.T, lp[0].cpu().numpy()                 # [T, C], [T, tokens]
 

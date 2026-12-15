@@ -32,6 +32,7 @@ from fasr.model import CausalConv
 from fasr.phones import N_TOKENS
 
 KERNEL = 15
+EAR_OUT = 64
 
 
 def parse_size(size: str) -> tuple[int, int, int]:
@@ -78,6 +79,7 @@ class LoopedEar(nn.Module):
         self.norms = nn.ModuleList([LoopBN(c) for _ in range(u * n_loops)])
         self.drop = nn.Dropout(drop)
         self.head = nn.Conv1d(c, N_TOKENS, 1)
+        self.emb = nn.Conv1d(c, EAR_OUT, 1)   # S3-native Ear output: 64 values per frame (F2 contract)
         n_apps = u * n_loops
         # same adaptation slots as AcousticModel (one per block application), identity by default
         self.register_buffer("film", torch.zeros(n_apps + 1, 2, c))
@@ -121,6 +123,10 @@ class LoopedEar(nn.Module):
     def forward(self, feats, user_mu=None, user_sd=None):
         return self.logp(self.features(feats, user_mu, user_sd))
 
+    def embed(self, x):
+        """Trunk output -> unit-norm 64-value frames [B, 64, T] (the device scales by EAR_NORM and rounds to int8)."""
+        return F.normalize(self.emb(x), dim=1)
+
     def forward_exits(self, feats, exits):
         """Final log-probs plus log-probs at each earlier exit (training: auxiliary CTC)."""
         x, taps = self.trunk(feats, exits=tuple(exits))
@@ -129,7 +135,8 @@ class LoopedEar(nn.Module):
     # --- same helpers as AcousticModel -------------------------------------------------------
     def load_compat(self, state: dict):
         missing, unexpected = self.load_state_dict(state, strict=False)
-        bad = [k for k in missing if k not in ("film", "head_bias")]
+        bad = [k for k in missing if k not in ("film", "head_bias", "word_table") and not k.startswith("emb.")]
+        unexpected = [k for k in unexpected if k != "word_table"]   # training-only word table (train --spans)
         if bad or unexpected:
             raise RuntimeError(f"checkpoint mismatch: missing {bad}, unexpected {unexpected}")
 
@@ -145,9 +152,9 @@ class LoopedEar(nn.Module):
         c, u, n = self.c, self.u, self.n_loops
         stem_w = NMEL * c * 5
         blk_w = c * KERNEL + c * c
-        head_w = c * N_TOKENS
+        head_w = c * EAR_OUT          # on the device only the 64-value output head runs (the CTC head is training-only)
         weights = stem_w + u * blk_w + head_w
-        side = u * n * 2 * c * 4 + (c + N_TOKENS) * 4
+        side = u * n * 2 * c * 4 + (c + EAR_OUT) * 4
         macs = stem_w + u * n * blk_w + head_w
         return {"weight_bytes_int8": weights, "per_loop_side_bytes": side, "sram_bytes": weights + side,
                 "macs_per_frame": macs, "block_apps": u * n}
