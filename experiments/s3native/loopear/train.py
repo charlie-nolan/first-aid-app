@@ -81,6 +81,9 @@ def main(argv=None):
         log.write(msg + "\n"); log.flush()
 
     dev = torch.device("cpu" if a.cpu or not torch.cuda.is_available() else "cuda")
+    if dev.type == "cuda" and os.environ.get("S3N_GPU_GB"):     # hard VRAM cap when sharing the GPU
+        cap = float(os.environ["S3N_GPU_GB"]) * 2**30 / torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.0, cap))
     g2p = G2P()
     items = []
     for spec in a.train:
