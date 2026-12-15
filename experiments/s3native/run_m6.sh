@@ -18,8 +18,9 @@ s_spans() { wait_for_gpu 2000
   args=(--manifest "$SCEN"); for m in "${ME[@]}"; do [ "$m" != --train ] && args+=(--manifest "${m%:*}"); done
   python -m loopear.spans --teacher firstaid2m "${args[@]}" --out "$W/spans.jsonl"; }
 s_train() { wait_for_gpu 3000
+  export S3N_GPU_GB="${S3N_GPU_GB:-2.5}" PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
   python -m loopear.train --run "$RUN" --size "$SIZE" --init "s3n-$SIZE-pre" --teacher firstaid2m --kd 0.5 \
-    --spans "$W/spans.jsonl" --emb-w "${EMB_W:-0.5}" --qat --lr 1e-3 --hours "${FT_HOURS:-3}" \
+    --spans "$W/spans.jsonl" --emb-w "${EMB_W:-0.5}" --qat --bs "${BS:-24}" --lr 1e-3 --hours "${FT_HOURS:-3}" \
     --train "$SCEN:6" --train "$SP/tts/train.jsonl:3" --train "$SP/librispeech/train.jsonl:1" "${ME[@]}" "${noise[@]}" \
     --dev "$SP/tts/dev.jsonl" ${SMOKE:+--smoke $SMOKE}; }
 s_score() { wait_for_gpu 2000
