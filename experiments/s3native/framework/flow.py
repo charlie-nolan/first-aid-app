@@ -124,7 +124,7 @@ class Flow:
             raw.append(f)
         z = np.array(raw) / p.temp
         pct = np.exp(z - z.max()); pct /= pct.sum()
-        order = np.argsort(-pct)
+        order = np.argsort(-pct, kind="stable")
         r.judge = [(lis[i]["card"], float(pct[i])) for i in order[:3]]
         top, second = r.judge[0], (r.judge[1] if len(r.judge) > 1 else (None, 0.0))
         life_cards = [L["card"] for L in lis if self.by_id[L["card"]].life]
