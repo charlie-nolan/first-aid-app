@@ -113,7 +113,7 @@ def main(argv=None):
                 spans[str(r["wav"])] = [(w, int(t0), int(t1)) for w, t0, t1 in r["spans"]]
                 for w, *_ in r["spans"]:
                     wid.setdefault(w, len(wid))
-        model.word_table = torch.nn.Parameter(torch.randn(len(wid), 64, device=dev) * 0.1)
+        model.word_table = torch.nn.Parameter(torch.randn(len(wid) + 1, 64, device=dev) * 0.1)   # + other
         say(f"word loss: {len(spans)} clips with spans, {len(wid)} words, weight {a.emb_w}")
 
     if a.qat:
@@ -223,16 +223,27 @@ def main(argv=None):
                     loss = loss + a.kd * kd
                     parts["kd"] = kd.item()
                 if spans and hx is not None and a.emb_w > 0:
+                    # Same scoring as the flow: a word is heard by its BEST frames (soft max over the span),
+                    # and frames outside every word belong to an "other" class so silence and fillers stop
+                    # lighting up card words (fewer false hits). Every other word is a negative (repel).
                     em = model.embed(hx.float())                 # [B, 64, T] unit-norm frames
-                    vs, ys = [], []
+                    Wt = F.normalize(model.word_table, dim=1)    # [n_words + 1, 64], last row = other
+                    logits, ys = [], []
                     for bi, it in enumerate(ids_b):
+                        T_b = int(fl[bi])
+                        inside = torch.zeros(T_b, dtype=torch.bool, device=dev)
                         for w, t0, t1 in spans.get(str(items[it]["wav"]), ()):
-                            if t1 <= em.shape[2] and t1 > t0:
-                                vs.append(em[bi, :, t0:t1].mean(1)); ys.append(wid[w])
-                    if vs:
-                        V = F.normalize(torch.stack(vs), dim=1)
-                        Wt = F.normalize(model.word_table, dim=1)
-                        wl = F.cross_entropy(V @ Wt.T / a.emb_temp, torch.tensor(ys, device=dev))
+                            t1 = min(t1, T_b)
+                            if t1 > t0:
+                                sim = em[bi, :, t0:t1].T @ Wt.T / a.emb_temp            # [frames, words]
+                                logits.append(torch.logsumexp(sim, 0) - math.log(t1 - t0)); ys.append(wid[w])
+                                inside[t0:t1] = True
+                        out = torch.nonzero(~inside).flatten()
+                        if len(out):
+                            pick = out[torch.randperm(len(out), device=dev)[:4]]
+                            logits += list(em[bi, :, pick].T @ Wt.T / a.emb_temp); ys += [len(wid)] * len(pick)
+                    if logits:
+                        wl = F.cross_entropy(torch.stack(logits), torch.tensor(ys, device=dev))
                         loss = loss + a.emb_w * wl
                         parts["word"] = wl.item()
                 opt.zero_grad(set_to_none=True)

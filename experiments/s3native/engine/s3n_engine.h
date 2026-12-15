@@ -17,7 +17,7 @@ typedef struct {
 enum { S3N_ACT_TILES = 0, S3N_ACT_OPEN = 1, S3N_ACT_ASK = 2, S3N_ACT_LIFE = 3 };
 
 typedef struct {
-    int32_t life_hit, life_frame;
+    int32_t life_hit, life_frame, life_card;
     int32_t n_top, top_card[S3N_TOPK_CARDS], top_score[S3N_TOPK_CARDS];
     int32_t n_pulled, pull_card[S3N_MAX_PULL], hit_score[S3N_MAX_PULL], repel[S3N_MAX_PULL];
     int32_t n_judge, judge_card[3];
@@ -33,6 +33,7 @@ typedef struct {
     const s3n_index_entry *idx;
     const int8_t *codebook;
     const s3n_life_table *life;
+    const s3n_life_entry *life_ent;
     const int8_t *life_protos;
 } s3n_bank;
 

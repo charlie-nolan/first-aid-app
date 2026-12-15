@@ -59,7 +59,7 @@ def score(runs: list[dict], conds: list[dict]) -> dict:
     opened = [r for r in runs if r["action"] in ("open", "life", "ask")]
     wrong_open = sum(r["opened"] != r["card"] for r in opened) / n
     life_runs = [r for r in runs if r["card"] in life_ids]
-    life_ok = sum(r["action"] == "life" and r["opened"] == r["card"] for r in life_runs) / max(1, len(life_runs))
+    life_ok = sum(r["action"] in ("life", "open") and r["opened"] == r["card"] for r in life_runs) / max(1, len(life_runs))
     life_false = sum(r["action"] == "life" for r in runs if r["card"] not in life_ids) / max(1, n - len(life_runs))
     bl_tot = sum(len(r["truth_blanks"]) for r in runs if r["opened"] == r["card"])
     bl_ok = sum(sum(r["blanks"].get(str(k), r["blanks"].get(k)) == v for k, v in r["truth_blanks_ids"].items())

@@ -30,7 +30,7 @@ def test_c_matches_python(vi):
         if u["split"] == "train":
             continue
         r, q = py.run(u["frames"]), c.run(u["frames"], p)
-        assert (r.life_hit, r.life_frame) == (q["life_hit"], q["life_frame"]), u["id"]
+        assert (r.life_hit, r.life_frame, r.life_card) == (q["life_hit"], q["life_frame"], q["life_card"]), u["id"]
         assert [tuple(t) for t in r.top8] == q["top8"], u["id"]
         assert [(L["card"], L["hit_score"], L["repel"]) for L in r.listener] == q["listener"], u["id"]
         assert [c_ for c_, _ in r.judge] == [c_ for c_, _ in q["judge"]], u["id"]

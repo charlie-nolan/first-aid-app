@@ -71,8 +71,8 @@ class Bank:
     codebook: np.ndarray                                 # [K, EAR_DIM] int8
     cards: list[Card]
     life_protos: np.ndarray = field(default_factory=lambda: np.zeros((0, S.EAR_DIM), np.int8))
-    life_thresh: int = 0
-    life_card: int = 0xFFFF
+    life_thresh: list = field(default_factory=list)      # per prototype
+    life_card: list = field(default_factory=list)        # per prototype: the life card it opens
     sections: list[tuple[str, int]] = field(default_factory=list)   # (verbatim text, cite id)
     cites: list[str] = field(default_factory=list)
 
@@ -120,7 +120,8 @@ class Bank:
         cbk[:len(self.codebook)] = self.codebook[:S.CODEBOOK_K]
         cb = cbk.tobytes()
         life_off = codebook_off + len(cb)
-        life = S.LIFE_TABLE_HEADER.pack(n=len(self.life_protos), card_id=self.life_card, thresh=self.life_thresh) + \
+        life = S.LIFE_TABLE_HEADER.pack(n=len(self.life_protos)) + \
+            b"".join(S.LIFE_ENTRY.pack(card_id=c, thresh=t) for c, t in zip(self.life_card, self.life_thresh)) + \
             self.life_protos.astype(np.int8).tobytes()
         words_off = life_off + len(life)
         words_b = b"".join(S.WORD_NAME.pack(text=w.encode()[:16]) for w in words)
@@ -164,7 +165,9 @@ class Bank:
         cb_off = h["index_off"] + n * S.INDEX_ENTRY.size
         codebook = np.frombuffer(buf, np.int8, S.CODEBOOK_K * D, cb_off).reshape(-1, D)
         lt = S.LIFE_TABLE_HEADER.unpack(buf, h["life_off"])
-        lp = np.frombuffer(buf, np.int8, lt["n"] * D, h["life_off"] + S.LIFE_TABLE_HEADER.size).reshape(-1, D)
+        le0 = h["life_off"] + S.LIFE_TABLE_HEADER.size
+        lents = [S.LIFE_ENTRY.unpack(buf, le0 + k * S.LIFE_ENTRY.size) for k in range(lt["n"])]
+        lp = np.frombuffer(buf, np.int8, lt["n"] * D, le0 + lt["n"] * S.LIFE_ENTRY.size).reshape(-1, D)
         cards = []
         for i in range(n):
             e = S.INDEX_ENTRY.unpack(buf, h["index_off"] + i * S.INDEX_ENTRY.size)
@@ -199,4 +202,4 @@ class Bank:
         cites = [S.WORD_NAME.unpack(buf, cites_off + k * 16)["text"].rstrip(b"\0").decode() for k in range(nc)]
         t0 = cites_off + nc * 16
         secs = [(buf[t0 + e["off"]:t0 + e["off"] + e["len"]].decode(), e["cite_id"]) for e in ents]
-        return cls(h["ear_id"], codebook.copy(), cards, lp.copy(), lt["thresh"], lt["card_id"], secs, cites)
+        return cls(h["ear_id"], codebook.copy(), cards, lp.copy(), [e["thresh"] for e in lents], [e["card_id"] for e in lents], secs, cites)

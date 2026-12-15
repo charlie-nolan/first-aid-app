@@ -35,6 +35,7 @@ class Params:
 class Result:
     life_hit: bool = False
     life_frame: int = -1
+    life_card: int = -1
     sound_ids: list = field(default_factory=list)
     top8: list = field(default_factory=list)
     listener: list = field(default_factory=list)
@@ -59,10 +60,12 @@ class Flow:
     # F1 life watchdog: every frame, never gated
     def life(self, x: np.ndarray, r: Result):
         lp = self.b.life_protos
-        if len(lp):
-            s = dots(x, lp).max(1)
-            hit = np.nonzero(s >= self.b.life_thresh + self.p.life_margin)[0]
-            r.life_hit, r.life_frame = bool(len(hit)), int(hit[0]) if len(hit) else -1
+        if len(lp) and len(x):
+            m = dots(x, lp) - (np.array(self.b.life_thresh, np.int32)[None, :] + self.p.life_margin)   # margin [T, n]
+            hit = np.nonzero((m >= 0).any(1))[0]
+            if len(hit):
+                k = int(np.argmax(m.max(0)))                 # strongest life word decides the card
+                r.life_hit, r.life_frame, r.life_card = True, int(hit[0]), int(self.b.life_card[k])
         r.cost.append(("F1 life", len(x) * len(lp) * S.EAR_DIM, lp.nbytes))
 
     # F3 sound IDs
@@ -127,10 +130,10 @@ class Flow:
         order = np.argsort(-pct, kind="stable")
         r.judge = [(lis[i]["card"], float(pct[i])) for i in order[:3]]
         top, second = r.judge[0], (r.judge[1] if len(r.judge) > 1 else (None, 0.0))
-        life_cards = [L["card"] for L in lis if self.by_id[L["card"]].life]
-        if r.life_hit and life_cards:
-            best_life = max(life_cards, key=lambda cid: dict((lis[i]["card"], pct[i]) for i in range(len(lis)))[cid])
-            r.action, r.opened = "life", best_life
+        if r.life_hit:
+            r.action, r.opened = "life", r.life_card
+        elif self.by_id[top[0]].life:                  # a life card on top opens at once: never waits behind a question
+            r.action, r.opened = "open", top[0]
         elif top[1] >= p.min_open and top[1] - second[1] >= p.open_margin:
             r.action, r.opened = "open", top[0]
         elif top[1] >= p.min_open:
@@ -154,10 +157,8 @@ class Flow:
         xl = xq if self.p.use_vq else x
         heads = dict(self.index(x, r))
         pulled = [self.by_id[cid] for cid, _ in r.top8]
-        if r.life_hit:                      # life cards are always pulled when the watchdog fires (never gated)
-            for c in self.b.cards:
-                if c.life and c not in pulled:
-                    pulled.append(c)
+        if r.life_hit and self.by_id[r.life_card] not in pulled:   # the life card is always pulled (never gated)
+            pulled.append(self.by_id[r.life_card])
         lis = [self.listen(xl, c) for c in pulled]
         r.listener = [{k: v for k, v in L.items() if k != "scores"} for L in lis]
         macs = sum(len(x) * (sum(len(w.protos) for w in c.words) + len(c.repel)) * S.EAR_DIM for c in pulled)

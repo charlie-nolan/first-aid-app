@@ -21,7 +21,7 @@ class CParams(C.Structure):
 
 
 class CResult(C.Structure):
-    _fields_ = [("life_hit", C.c_int32), ("life_frame", C.c_int32),
+    _fields_ = [("life_hit", C.c_int32), ("life_frame", C.c_int32), ("life_card", C.c_int32),
                 ("n_top", C.c_int32), ("top_card", C.c_int32 * S.TOPK_CARDS), ("top_score", C.c_int32 * S.TOPK_CARDS),
                 ("n_pulled", C.c_int32), ("pull_card", C.c_int32 * MAXP), ("hit_score", C.c_int32 * MAXP), ("repel", C.c_int32 * MAXP),
                 ("n_judge", C.c_int32), ("judge_card", C.c_int32 * 3), ("judge_pct", C.c_double * 3),
@@ -31,7 +31,7 @@ class CResult(C.Structure):
 
 
 class CBank(C.Structure):
-    _fields_ = [(n, C.c_void_p) for n in ("buf", "h", "idx", "codebook", "life", "life_protos")]
+    _fields_ = [(n, C.c_void_p) for n in ("buf", "h", "idx", "codebook", "life", "life_ent", "life_protos")]
 
 
 def build() -> Path:
@@ -56,7 +56,7 @@ class Engine:
         scratch = (C.c_int32 * (2 * len(x) + 8))()
         r = CResult()
         self.lib.s3n_run(C.byref(self.bank), C.byref(cp), x.ctypes.data_as(C.c_void_p), C.c_int32(len(x)), scratch, C.byref(r))
-        return {"life_hit": bool(r.life_hit), "life_frame": r.life_frame,
+        return {"life_hit": bool(r.life_hit), "life_frame": r.life_frame, "life_card": r.life_card,
                 "top8": [(r.top_card[i], r.top_score[i]) for i in range(r.n_top)],
                 "listener": [(r.pull_card[i], r.hit_score[i], r.repel[i]) for i in range(r.n_pulled)],
                 "judge": [(r.judge_card[i], r.judge_pct[i]) for i in range(r.n_judge)],

@@ -49,4 +49,4 @@ def test_life_cards_always_pulled_when_watchdog_fires():
     x, _ = ear.frames("not breathing unconscious", seed=3)
     r = f.run(x)
     if r.life_hit:
-        assert r.action == "life" and r.opened in {c["id"] for c in conds if c.get("life")}
+        assert r.action == "life" and r.opened == r.life_card and r.opened in {c["id"] for c in conds if c.get("life")}

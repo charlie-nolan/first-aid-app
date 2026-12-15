@@ -25,7 +25,8 @@ int s3n_bank_open(s3n_bank *b, const uint8_t *buf, uint32_t len) {
     b->idx = (const s3n_index_entry *)(buf + h->index_off);
     b->codebook = (const int8_t *)(buf + h->index_off + h->n_cards * sizeof(s3n_index_entry));
     b->life = (const s3n_life_table *)(buf + h->life_off);
-    b->life_protos = (const int8_t *)(buf + h->life_off + sizeof(s3n_life_table));
+    b->life_ent = (const s3n_life_entry *)(buf + h->life_off + sizeof(s3n_life_table));
+    b->life_protos = (const int8_t *)(b->life_ent + b->life->n);
     return 0;
 }
 
@@ -95,16 +96,19 @@ static void listen(const s3n_bank *b, const s3n_params *p, int ci, const int8_t 
 
 void s3n_run(const s3n_bank *b, const s3n_params *p, const int8_t *x, int32_t T, int32_t *scratch, s3n_result *r) {
     memset(r, 0, sizeof *r);
-    r->life_frame = -1; r->opened = -1; r->question = -1;
+    r->life_frame = -1; r->life_card = -1; r->opened = -1; r->question = -1;
     const s3n_bank_header *h = b->h;
     int n = h->n_cards;
-    /* F1 life watchdog */
+    /* F1 life watchdog: per-prototype thresholds; the strongest margin picks the life card */
     int nl = b->life->n;
-    for (int t = 0; t < T && nl; t++) {
-        int32_t m = NEG_INF;
-        for (int k = 0; k < nl; k++) { int32_t s = dot8(x + (size_t)t * D, b->life_protos + (size_t)k * D); if (s > m) m = s; }
-        if (m >= b->life->thresh + p->life_margin) { r->life_hit = 1; r->life_frame = t; break; }
-    }
+    int32_t best_m = NEG_INF; int best_k = -1;
+    for (int t = 0; t < T && nl; t++)
+        for (int k = 0; k < nl; k++) {
+            int32_t m = dot8(x + (size_t)t * D, b->life_protos + (size_t)k * D) - (b->life_ent[k].thresh + p->life_margin);
+            if (m >= 0 && !r->life_hit) { r->life_hit = 1; r->life_frame = t; }
+            if (m > best_m) { best_m = m; best_k = k; }
+        }
+    if (r->life_hit) r->life_card = b->life_ent[best_k].card_id;
     r->macs[0] = (int64_t)T * nl * D;
     /* F3 sound IDs */
     int32_t *ids = scratch, *fs = scratch + T;
@@ -149,12 +153,12 @@ void s3n_run(const s3n_bank *b, const s3n_params *p, const int8_t *x, int32_t T,
     /* pull: top cards, plus every life card when the watchdog fired */
     int pull[S3N_MAX_PULL], np = 0;
     for (int i = 0; i < ktop; i++) pull[np++] = order[i];
-    if (r->life_hit)
-        for (int c = 0; c < n && np < S3N_MAX_PULL; c++) {
-            if (!(b->idx[c].flags & S3N_CARD_LIFE)) continue;
-            int in = 0; for (int i = 0; i < np; i++) in |= pull[i] == c;
-            if (!in) pull[np++] = c;
-        }
+    if (r->life_hit) {
+        int lc = -1;
+        for (int c = 0; c < n; c++) if (b->idx[c].card_id == r->life_card) lc = c;
+        int in = 0; for (int i = 0; i < np; i++) in |= pull[i] == lc;
+        if (lc >= 0 && !in && np < S3N_MAX_PULL) pull[np++] = lc;
+    }
     /* F6 listeners */
     listen_t L[S3N_MAX_PULL];
     int64_t m6 = 0;
@@ -183,12 +187,9 @@ void s3n_run(const s3n_bank *b, const s3n_params *p, const int8_t *x, int32_t T,
     for (int i = 0; i < r->n_judge; i++) { r->judge_card[i] = b->idx[L[jo[i]].card].card_id; r->judge_pct[i] = pct[jo[i]]; }
     r->macs[4] = 20 * np;
     double top = pct[jo[0]], second = np > 1 ? pct[jo[1]] : 0.0;
-    int best_life = -1;
-    if (r->life_hit)
-        for (int i = 0; i < np; i++)
-            if ((b->idx[L[i].card].flags & S3N_CARD_LIFE) && (best_life < 0 || pct[i] > pct[best_life])) best_life = i;
     int op = -1;
-    if (best_life >= 0) { r->action = S3N_ACT_LIFE; op = best_life; }
+    if (r->life_hit) { r->action = S3N_ACT_LIFE; for (int i = 0; i < np; i++) if (b->idx[L[i].card].card_id == r->life_card) op = i; }
+    else if (b->idx[L[jo[0]].card].flags & S3N_CARD_LIFE) { r->action = S3N_ACT_OPEN; op = jo[0]; }
     else if (top >= p->min_open && top - second >= p->open_margin) { r->action = S3N_ACT_OPEN; op = jo[0]; }
     else if (top >= p->min_open) {
         const listen_t *T0 = &L[jo[0]];

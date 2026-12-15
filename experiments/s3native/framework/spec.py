@@ -150,10 +150,13 @@ WORD_NAME = Struct("s3n_word_name", (
 ))
 
 LIFE_TABLE_HEADER = Struct("s3n_life_table", (
-    ("n", "H", "uint16_t", "life prototypes that follow (EAR_DIM int8 each)"),
-    ("card_id", "H", "uint16_t", "card a life hit jumps to when only one fits; 0xFFFF = ask"),
-    ("thresh", "h", "int16_t", "hit threshold (only ever lowered by user voice mode)"),
+    ("n", "H", "uint16_t", "life prototypes; followed by n x s3n_life_entry, then n x EAR_DIM int8 prototypes"),
     ("pad", "H", "uint16_t", "0"),
+))
+
+LIFE_ENTRY = Struct("s3n_life_entry", (
+    ("card_id", "H", "uint16_t", "life card this prototype's word belongs to (a hit opens that card)"),
+    ("thresh", "h", "int16_t", "per-prototype hit threshold (user voice mode may only lower it)"),
 ))
 
 SECTION_ENTRY = Struct("s3n_section", (
@@ -164,7 +167,7 @@ SECTION_ENTRY = Struct("s3n_section", (
 # content store = uint16 n_sections, uint16 n_cites, n_sections x s3n_section, n_cites x s3n_word_name-sized
 # (16 B) cite labels, then the verbatim text bytes.
 
-STRUCTS = (BANK_HEADER, INDEX_ENTRY, RECORD_HEADER, CARD_WORD, BLANK, QUESTION, WORD_NAME, LIFE_TABLE_HEADER, SECTION_ENTRY)
+STRUCTS = (BANK_HEADER, INDEX_ENTRY, RECORD_HEADER, CARD_WORD, BLANK, QUESTION, WORD_NAME, LIFE_TABLE_HEADER, LIFE_ENTRY, SECTION_ENTRY)
 
 
 # ---- flow-run log (harness, F0-F9) -----------------------------------------------------------------

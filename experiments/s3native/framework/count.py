@@ -117,7 +117,14 @@ def build(conditions: list[dict], utts: list[dict], ear_id: int, sections_json: 
         own = np.concatenate([w.protos for w in cd.words]).astype(np.int32)
         cand = sorted(((int((own @ p.astype(np.int32).T).max()), w) for w, p in allw.items() if w not in mine), reverse=True)
         cd.repel = np.concatenate([allw[w][:1] for _, w in cand[:n_repel]]) if cand and n_repel else cd.repel
-    life = [wproto[w][0] for w in sorted(LIFE_WORDS) if w in wproto]
+    # life watchdog: every prototype of every life word, its own threshold, and the life card it opens
+    life, lth, lcard = [], [], []
+    for w in sorted(LIFE_WORDS):
+        owner = next((c["id"] for c in conditions if c.get("life") and w in c["words"]), None)
+        if owner is None or w not in wproto:
+            continue
+        t = thresh(w)
+        for pv in wproto[w]:
+            life.append(pv); lth.append(int(np.clip(t, -32768, 32767))); lcard.append(owner)
     life_protos = np.stack(life) if life else np.zeros((0, S.EAR_DIM), np.int8)
-    life_thresh = int(np.median([thresh(w) for w in sorted(LIFE_WORDS) if w in wproto])) if life else 0
-    return Bank(ear_id, codebook, cards, life_protos, life_thresh, 0xFFFF, sections, [cite])
+    return Bank(ear_id, codebook, cards, life_protos, lth, lcard, sections, [cite])

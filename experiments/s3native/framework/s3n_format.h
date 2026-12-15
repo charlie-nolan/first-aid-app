@@ -111,12 +111,16 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(s3n_word_name) == 16, "s3n_word_name size");
 
 typedef struct __attribute__((packed)) {
-    uint16_t n;  /* life prototypes that follow (EAR_DIM int8 each) */
-    uint16_t card_id;  /* card a life hit jumps to when only one fits; 0xFFFF = ask */
-    int16_t thresh;  /* hit threshold (only ever lowered by user voice mode) */
+    uint16_t n;  /* life prototypes; followed by n x s3n_life_entry, then n x EAR_DIM int8 prototypes */
     uint16_t pad;  /* 0 */
 } s3n_life_table;
-_Static_assert(sizeof(s3n_life_table) == 8, "s3n_life_table size");
+_Static_assert(sizeof(s3n_life_table) == 4, "s3n_life_table size");
+
+typedef struct __attribute__((packed)) {
+    uint16_t card_id;  /* life card this prototype's word belongs to (a hit opens that card) */
+    int16_t thresh;  /* per-prototype hit threshold (user voice mode may only lower it) */
+} s3n_life_entry;
+_Static_assert(sizeof(s3n_life_entry) == 4, "s3n_life_entry size");
 
 typedef struct __attribute__((packed)) {
     uint32_t off;  /* byte offset inside the content store text */
