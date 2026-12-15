@@ -9,6 +9,7 @@
 #define S3N_EAR_FRAME_MS 20
 #define S3N_TICK_MS 40
 #define S3N_EAR_DIM 64
+#define S3N_EAR_NORM 100
 #define S3N_RING_FRAMES 200
 #define S3N_CODEBOOK_K 256
 #define S3N_INDEX_PROTOS 2
@@ -35,7 +36,7 @@ typedef struct __attribute__((packed)) {
     uint8_t dim;  /* EAR_DIM */
     uint8_t index_protos;  /* INDEX_PROTOS */
     uint16_t pad0;  /* 0 */
-    uint32_t index_off;  /* byte offset of the card index (n_cards x s3n_index_entry) */
+    uint32_t index_off;  /* byte offset of the card index (n_cards x s3n_index_entry); the codebook (CODEBOOK_K x EAR_DIM int8) follows it */
     uint32_t records_off;  /* byte offset of the first card record */
     uint32_t words_off;  /* byte offset of the word table (n_words x s3n_word_name) */
     uint32_t content_off;  /* byte offset of the content store (verbatim sections) */
@@ -116,4 +117,11 @@ typedef struct __attribute__((packed)) {
     uint16_t pad;  /* 0 */
 } s3n_life_table;
 _Static_assert(sizeof(s3n_life_table) == 8, "s3n_life_table size");
+
+typedef struct __attribute__((packed)) {
+    uint32_t off;  /* byte offset inside the content store text */
+    uint16_t len;  /* bytes of verbatim UTF-8 text */
+    uint16_t cite_id;  /* source + page cite */
+} s3n_section;
+_Static_assert(sizeof(s3n_section) == 8, "s3n_section size");
 

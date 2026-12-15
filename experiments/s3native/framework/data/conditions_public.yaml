@@ -1,0 +1,59 @@
+# Public twin of the first bank: 10 conditions, content from ATP 4-02.11 (public domain) so code and
+# tests run anywhere. The real bank (Aerie, then Red Cross) uses the SAME condition ids and words and
+# is built only on Charlie's PC. Words = the card's closed vocab (<= 64). Blanks list legal words.
+# Sections are ATP 4-02.11 paragraph ids (pipeline/plb/build/extract/ATP4-02.11/sections.json).
+limbs: &limbs [arm, forearm, hand, finger, leg, thigh, calf, knee, ankle, foot, shoulder, wrist]
+side: &side [left, right]
+conditions:
+  - id: 1
+    name: Severe bleeding
+    life: true
+    words: [bleeding, blood, spurting, pouring, gushing, wont, stop, soaked, deep, cut, wound, artery, tourniquet, pressure]
+    blanks: {body_part: *limbs, side: *side}
+    sections: {steps: [4-36, 4-45, 4-46, 4-47, 4-48], deeper: [4-1, 4-2]}
+  - id: 2
+    name: Cut or wound
+    words: [cut, wound, gash, sliced, scrape, scraped, knife, rock, glass, dirty, clean, bleeding, little]
+    blanks: {body_part: *limbs, side: *side}
+    sections: {steps: [9-15, 9-16, 9-17], deeper: [9-18, 9-19]}
+  - id: 3
+    name: Burn
+    words: [burn, burned, burnt, fire, scald, scalded, boiling, water, stove, blister, blisters, skin, hot]
+    blanks: {body_part: *limbs, side: *side}
+    sections: {steps: [12-9, 12-10, 12-11, 12-12], nokit: [12-20, 12-21], deeper: [12-2, 12-3]}
+  - id: 4
+    name: Sprain
+    words: [sprain, sprained, twisted, rolled, swollen, swelling, hurts, walk, ankle, wrist, knee, pain]
+    blanks: {body_part: [ankle, wrist, knee, foot, hand], side: *side}
+    sections: {steps: [13-12], deeper: [13-1]}
+  - id: 5
+    name: Broken bone
+    words: [broken, break, broke, fracture, snapped, crack, bent, bone, sticking, out, fell, splint, cant, move]
+    blanks: {body_part: *limbs, side: *side}
+    sections: {steps: [13-27, 13-28, 13-29, 13-30], nokit: [13-40], deeper: [13-1, 13-10]}
+  - id: 6
+    name: Hypothermia
+    words: [cold, freezing, shivering, shaking, wet, soaked, numb, confused, hypothermia, blue, lips, slurring, sleepy]
+    blanks: {}
+    sections: {steps: [8-8, 8-9, 8-10], nokit: [8-26], signs: [8-6, 8-7], deeper: [8-1, 8-2]}
+  - id: 7
+    name: Heat illness
+    words: [heat, hot, sun, overheated, dizzy, faint, sweating, cramps, vomiting, headache, exhaustion, stroke, confused]
+    blanks: {}
+    sections: {steps: [17-12, 17-13, 17-16, 17-17], signs: [17-9, 17-14], deeper: [17-5, 17-6]}
+  - id: 8
+    name: Bite or sting
+    words: [bite, bitten, sting, stung, snake, rattlesnake, spider, bee, wasp, tick, dog, fang, marks, swelling]
+    blanks: {body_part: *limbs, side: *side}
+    sections: {steps: [16-40, 16-41, 16-42], deeper: [16-1, 16-12]}
+  - id: 9
+    name: Allergic reaction
+    words: [allergic, allergy, reaction, swelling, throat, tongue, hives, itchy, rash, epipen, cant, breathe, wheezing, sting]
+    blanks: {}
+    sections: {steps: [7-30, 7-31, 7-32, 7-33], signs: [7-34], deeper: [7-35]}
+  - id: 10
+    name: Not breathing (CPR)
+    life: true
+    words: [not, breathing, breathe, unconscious, unresponsive, collapsed, "no", pulse, wont, wake, cpr, heart, blue, lips]
+    blanks: {}
+    sections: {steps: [3-42], deeper: [1-35]}
