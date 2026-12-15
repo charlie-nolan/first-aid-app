@@ -10,6 +10,7 @@ and the 120 held-out clips (test split only, never counted or tuned on).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import time
@@ -103,8 +104,13 @@ def run(ear, scenarios: list[dict], conds: list[dict], params: Params, out: Path
     out.mkdir(parents=True, exist_ok=True)
     utts = []
     for s in scenarios:
-        x, spans = ear.frames(s.get("wav") or s["text"], seed=hash(s["id"]) & 0xFFFF) if isinstance(ear, TextEar) else \
-            ear.frames(s["wav"], s["text"])
+        if isinstance(ear, TextEar):
+            x, spans = ear.frames(s["text"], seed=int(hashlib.sha1(s["id"].encode()).hexdigest()[:4], 16))
+        else:
+            from .pc_ear import load_wav
+            x, spans = ear.frames(load_wav(s["wav"]), s["text"])
+            if s["split"] == "train" and not spans:
+                continue                                   # alignment failed: can't count this clip
         utts.append({**s, "frames": x, "spans": spans})
     train = [u for u in utts if u["split"] == "train"]
     t0 = time.time()
@@ -155,7 +161,8 @@ def main(argv=None):
     if a.ear == "text":
         ear = TextEar(noise=a.noise)
     else:
-        raise SystemExit("audio Ears run on the PC: see framework/pc_ear.py (M3)")
+        from .pc_ear import make
+        ear = make(a.ear.split(":", 1)[1], [s["wav"] for s in sc if s["split"] == "train"])
     p = Params(**json.loads(a.params)) if a.params else Params()
     res = run(ear, sc, conds, p, a.out, a.label)
     print(json.dumps({k: res[k] for k in ("board", "budget")}, indent=1))

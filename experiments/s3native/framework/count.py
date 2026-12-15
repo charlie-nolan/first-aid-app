@@ -116,7 +116,7 @@ def build(conditions: list[dict], utts: list[dict], ear_id: int, sections_json: 
         mine = set(cd.vocab())
         own = np.concatenate([w.protos for w in cd.words]).astype(np.int32)
         cand = sorted(((int((own @ p.astype(np.int32).T).max()), w) for w, p in allw.items() if w not in mine), reverse=True)
-        cd.repel = np.concatenate([allw[w][:1] for _, w in cand[:n_repel]]) if cand else cd.repel
+        cd.repel = np.concatenate([allw[w][:1] for _, w in cand[:n_repel]]) if cand and n_repel else cd.repel
     life = [wproto[w][0] for w in sorted(LIFE_WORDS) if w in wproto]
     life_protos = np.stack(life) if life else np.zeros((0, S.EAR_DIM), np.int8)
     life_thresh = int(np.median([thresh(w) for w in sorted(LIFE_WORDS) if w in wproto])) if life else 0
